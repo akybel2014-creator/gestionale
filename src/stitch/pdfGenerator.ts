@@ -188,13 +188,9 @@ export function sendQuotePdfDirectlyToWhatsApp(chat: PocketChat): DirectWhatsApp
   const message = buildWhatsAppMessage(chat);
   const waUrl = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
 
-  const a = document.createElement("a");
-  a.href = waUrl;
-  a.target = "_blank";
-  a.rel = "noopener noreferrer";
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
+  setTimeout(() => {
+    window.location.assign(waUrl);
+  }, 350);
 
   return { ok: true, filename, waUrl };
 }

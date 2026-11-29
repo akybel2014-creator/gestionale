@@ -22,11 +22,12 @@ interface NuovoPreventivoPageProps {
 
 export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPreventivoPageProps) {
   const navigate = useNavigate();
-  const { trial, requireActiveTrial, openPaywall, forceExpireAndOpenPaywall } = useTrialSession();
+  const { trial, isSubscribed, requireActiveTrial, openPaywall, forceExpireAndOpenPaywall } = useTrialSession();
   const isReadOnly = trial.isExpired;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const settings = getPocketSettings();
   const initialChat = getActiveChat();
+  const [currentChatId, setCurrentChatId] = useState<string>(initialChat.id);
 
   const [clientName, setClientName] = useState(initialChat.clientName);
   const [clientPhone, setClientPhone] = useState(initialChat.clientPhone);
@@ -189,6 +190,7 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
   const handleResetFields = () => {
     if (!requireActiveTrial()) return;
     if (isListening) stopVoiceDictation();
+    setCurrentChatId("");
     setClientName("");
     setClientPhone("");
     setDescription("");
@@ -242,7 +244,7 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
 
     setErrorMsg(null);
     const result = await saveQuoteWithCloudSync({
-      existingId: initialChat.id,
+      existingId: currentChatId || undefined,
       clientName,
       clientPhone,
       description,
@@ -250,11 +252,13 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
       vatOptionId,
       bonusOptionId,
       photoDataUrl,
+      isSubscribed,
     });
     if (result.rlsDenied) {
       forceExpireAndOpenPaywall();
       return;
     }
+    setCurrentChatId(result.chat.id);
     navigate("/whatsapp");
   };
 
@@ -658,7 +662,7 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
                   return;
                 }
                 const result = await saveQuoteWithCloudSync({
-                  existingId: initialChat.id,
+                  existingId: currentChatId || undefined,
                   clientName,
                   clientPhone,
                   description,
@@ -666,11 +670,13 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
                   vatOptionId,
                   bonusOptionId,
                   photoDataUrl,
+                  isSubscribed,
                 });
                 if (result.rlsDenied) {
                   forceExpireAndOpenPaywall();
                   return;
                 }
+                setCurrentChatId(result.chat.id);
                 const file = downloadQuotePdf(result.chat);
                 showToast(`PDF scaricato: ${file}`);
               }}

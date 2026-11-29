@@ -19,7 +19,7 @@ type FilterType = "tutti" | "bozze" | "inviati";
 
 export default function DashboardPage() {
   const navigate = useNavigate();
-  const { trial, requireActiveTrial, forceExpireAndOpenPaywall } = useTrialSession();
+  const { trial, isSubscribed, requireActiveTrial, forceExpireAndOpenPaywall } = useTrialSession();
   const [chats, setChats] = useState<PocketChat[]>(() => getPocketChats());
   const [activeFilter, setActiveFilter] = useState<FilterType>("tutti");
   const [searchQuery, setSearchQuery] = useState("");
@@ -30,7 +30,7 @@ export default function DashboardPage() {
 
   useEffect(() => {
     let active = true;
-    void fetchCloudQuotes().then((cloudChats) => {
+    void fetchCloudQuotes(isSubscribed).then((cloudChats) => {
       if (active && cloudChats && cloudChats.length > 0) {
         setChats(cloudChats);
       }
@@ -38,7 +38,7 @@ export default function DashboardPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isSubscribed]);
 
   const triggerToast = (
     msg: string,
@@ -268,7 +268,8 @@ export default function DashboardPage() {
                           return;
                         }
                         const { chats: updated, rlsDenied } = await markChatAsSentWithCloudSync(
-                          chat.id
+                          chat.id,
+                          isSubscribed
                         );
                         if (rlsDenied) {
                           forceExpireAndOpenPaywall();
@@ -407,7 +408,8 @@ export default function DashboardPage() {
                     if (!quoteToDelete) return;
                     setDeleting(true);
                     const { chats: updated, rlsDenied } = await deleteQuoteWithCloudSync(
-                      quoteToDelete.id
+                      quoteToDelete.id,
+                      isSubscribed
                     );
                     setDeleting(false);
                     if (rlsDenied) {

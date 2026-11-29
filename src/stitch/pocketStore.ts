@@ -1,5 +1,5 @@
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { supabase } from "@/lib/supabaseClient";
+import { isSupabaseConfiguredNow, supabase } from "@/lib/supabaseClient";
 import { isRlsPermissionError } from "./trialService";
 
 export type VatOptionId = "22" | "10" | "4" | "forfettario_0" | "reverse_0";
@@ -335,7 +335,13 @@ function mapSupabaseRowToChat(row: Record<string, unknown>): PocketChat {
   };
 }
 
-export async function fetchCloudQuotes(): Promise<PocketChat[] | null> {
+function canSyncCloud(isSubscribed?: boolean): boolean {
+  return isSubscribed === true && isSupabaseConfiguredNow();
+}
+
+export async function fetchCloudQuotes(isSubscribed = false): Promise<PocketChat[] | null> {
+  if (!canSyncCloud(isSubscribed)) return null;
+
   try {
     const client = supabase as SupabaseClient;
     const {
@@ -378,8 +384,13 @@ export async function saveQuoteWithCloudSync(input: {
   bonusOptionId: BonusOptionId;
   photoDataUrl?: string;
   status?: ChatReadStatus;
+  isSubscribed?: boolean;
 }): Promise<CloudSaveResult> {
   const localSaved = saveQuoteAsActiveChat(input);
+
+  if (!canSyncCloud(input.isSubscribed)) {
+    return { chat: localSaved, syncedToCloud: false, rlsDenied: false };
+  }
 
   try {
     const client = supabase as SupabaseClient;
@@ -434,9 +445,16 @@ export async function saveQuoteWithCloudSync(input: {
       const cloudChat = mapSupabaseRowToChat(
         response.data as Record<string, unknown>
       );
-      const chats = getPocketChats().map((c) =>
-        c.id === localSaved.id || c.id === cloudChat.id ? cloudChat : c
-      );
+      const seen = new Set<string>();
+      const chats = getPocketChats()
+        .map((c) =>
+          c.id === localSaved.id || c.id === cloudChat.id ? cloudChat : c
+        )
+        .filter((c) => {
+          if (seen.has(c.id)) return false;
+          seen.add(c.id);
+          return true;
+        });
       savePocketChats(chats);
       setActiveChatId(cloudChat.id);
       return { chat: cloudChat, syncedToCloud: true, rlsDenied: false };
@@ -518,11 +536,17 @@ export function markChatAsSent(chatId: string): PocketChat[] {
   return updated;
 }
 
-export async function markChatAsSentWithCloudSync(chatId: string): Promise<{
+export async function markChatAsSentWithCloudSync(
+  chatId: string,
+  isSubscribed = false
+): Promise<{
   chats: PocketChat[];
   rlsDenied: boolean;
 }> {
   const updated = markChatAsSent(chatId);
+  if (!canSyncCloud(isSubscribed)) {
+    return { chats: updated, rlsDenied: false };
+  }
   try {
     const client = supabase as SupabaseClient;
     const {
@@ -546,7 +570,10 @@ export async function markChatAsSentWithCloudSync(chatId: string): Promise<{
   return { chats: updated, rlsDenied: false };
 }
 
-export async function deleteQuoteWithCloudSync(chatId: string): Promise<{
+export async function deleteQuoteWithCloudSync(
+  chatId: string,
+  isSubscribed = false
+): Promise<{
   chats: PocketChat[];
   rlsDenied: boolean;
 }> {
@@ -555,6 +582,9 @@ export async function deleteQuoteWithCloudSync(chatId: string): Promise<{
   savePocketChats(updated);
   if (getActiveChatId() === chatId) {
     setActiveChatId(updated[0]?.id || "");
+  }
+  if (!canSyncCloud(isSubscribed)) {
+    return { chats: updated, rlsDenied: false };
   }
   try {
     const client = supabase as SupabaseClient;
@@ -578,7 +608,7 @@ export async function deleteQuoteWithCloudSync(chatId: string): Promise<{
       return { chats, rlsDenied: true };
     }
   }
-  return { chats, rlsDenied: false };
+  return { chats: updated, rlsDenied: false };
 }
 
 export function calculateTotals(

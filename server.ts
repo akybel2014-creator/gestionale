@@ -18,6 +18,43 @@ async function startServer() {
   app.use(cookieParser());
   app.use(express.json({ limit: "15mb" }));
 
+  const ALLOWED_ORIGIN_EXACT = new Set([
+    "https://casalavoropro.pages.dev",
+    "https://casalavoropro.com",
+    "https://www.casalavoropro.com",
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+  ]);
+  const isAllowedOrigin = (origin: string): boolean => {
+    if (ALLOWED_ORIGIN_EXACT.has(origin)) return true;
+    try {
+      const u = new URL(origin);
+      if (u.protocol !== "https:") return false;
+      return (
+        u.hostname.endsWith(".casalavoropro.pages.dev") ||
+        u.hostname.endsWith(".run.app")
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  app.use("/api", (req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && isAllowedOrigin(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Vary", "Origin");
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+      res.setHeader("Access-Control-Allow-Methods", "GET,POST,PUT,PATCH,DELETE,OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+    }
+    if (req.method === "OPTIONS") {
+      res.status(204).end();
+      return;
+    }
+    next();
+  });
+
   // Mount API routes
   app.use("/api", apiRouter);
 

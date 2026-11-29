@@ -1,0 +1,1398 @@
+import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
+
+/**
+ * Tipi minimi compatibili con Cloudflare Pages Functions
+ * (evitano la dipendenza obbligatoria da @cloudflare/workers-types in build locali Vite).
+ */
+export interface GestionaleEnv {
+  NEON_GESTIONALE_DATABASE_URL?: string;
+}
+
+export interface CloudflarePagesContext {
+  request: Request;
+  env: GestionaleEnv;
+}
+
+type GestionaleResource =
+  | "access_status"
+  | "preventivi"
+  | "interventi"
+  | "impostazioni_utente"
+  | "device_trials"
+  | "profili";
+
+type AccessState =
+  | "trial_active"
+  | "needs_registration"
+  | "needs_subscription"
+  | "active";
+
+const ALLOWED_RESOURCES = new Set<GestionaleResource>([
+  "access_status",
+  "preventivi",
+  "interventi",
+  "impostazioni_utente",
+  "device_trials",
+  "profili",
+]);
+
+const ALLOWED_ORIGIN_EXACT = new Set([
+  "https://casalavoropro.pages.dev",
+  "https://casalavoropro.com",
+  "https://www.casalavoropro.com",
+  "http://localhost:3000",
+  "http://127.0.0.1:3000",
+]);
+
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
+const MAX_BODY_BYTES = 256 * 1024; // 256 KB: blocca payload pesanti / Base64
+const MAX_JSON_STRING_LEN = 8000;
+const MAX_FOTO_URLS = 20;
+const DEFAULT_LIMIT = 50;
+const MAX_LIMIT = 100;
+
+function isAllowedOrigin(origin: string): boolean {
+  if (ALLOWED_ORIGIN_EXACT.has(origin)) return true;
+  try {
+    const parsed = new URL(origin);
+    if (parsed.protocol !== "https:") return false;
+    return (
+      parsed.hostname.endsWith(".casalavoropro.pages.dev") ||
+      parsed.hostname.endsWith(".run.app")
+    );
+  } catch {
+    return false;
+  }
+}
+
+function buildSecurityHeaders(request: Request): Headers {
+  const headers = new Headers({
+    "Content-Type": "application/json; charset=utf-8",
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+  });
+
+  const origin = request.headers.get("Origin");
+  if (origin && isAllowedOrigin(origin)) {
+    headers.set("Access-Control-Allow-Origin", origin);
+    headers.set("Vary", "Origin");
+    headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+    headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
+  }
+
+  return headers;
+}
+
+function jsonResponse(
+  request: Request,
+  status: number,
+  payload: Record<string, unknown>
+): Response {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: buildSecurityHeaders(request),
+  });
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_REGEX.test(value.trim());
+}
+
+function normalizeRequiredId(value: unknown, maxLen = 128): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  if (/[\x00-\x1F\x7F]/.test(trimmed)) return null;
+  return trimmed;
+}
+
+function normalizeOptionalString(value: unknown, maxLen = 500): string | null {
+  if (value === null || value === undefined) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, maxLen);
+}
+
+function parseOptionalNumber(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined || value === "") return fallback;
+  const num = Number(value);
+  return Number.isFinite(num) ? Math.round(num * 100) / 100 : fallback;
+}
+
+function parseLimit(rawLimit: string | null): number {
+  if (!rawLimit) return DEFAULT_LIMIT;
+  const parsed = Number.parseInt(rawLimit, 10);
+  if (!Number.isFinite(parsed) || parsed <= 0) return DEFAULT_LIMIT;
+  return Math.min(parsed, MAX_LIMIT);
+}
+
+function containsBase64OrBinaryPayload(value: unknown, depth = 0): string | null {
+  if (depth > 8 || value === null || value === undefined) return null;
+
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    const lower = trimmed.toLowerCase();
+    if (
+      lower.startsWith("data:") ||
+      lower.includes(";base64,") ||
+      lower.startsWith("javascript:")
+    ) {
+      return "Contenuto Base64 o schema URI non consentito nel payload JSON.";
+    }
+    if (trimmed.length > MAX_JSON_STRING_LEN) {
+      return `Stringa troppo lunga (${trimmed.length} caratteri, max ${MAX_JSON_STRING_LEN}).`;
+    }
+    return null;
+  }
+
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const err = containsBase64OrBinaryPayload(item, depth + 1);
+      if (err) return err;
+    }
+    return null;
+  }
+
+  if (typeof value === "object") {
+    for (const val of Object.values(value as Record<string, unknown>)) {
+      const err = containsBase64OrBinaryPayload(val, depth + 1);
+      if (err) return err;
+    }
+  }
+
+  return null;
+}
+
+function validateFotoUrls(raw: unknown): { urls: string[]; error?: string } {
+  if (raw === null || raw === undefined) return { urls: [] };
+  if (!Array.isArray(raw)) {
+    return { urls: [], error: "Il campo foto_urls deve essere un array di URL." };
+  }
+  if (raw.length > MAX_FOTO_URLS) {
+    return {
+      urls: [],
+      error: `Massimo ${MAX_FOTO_URLS} URL consentiti in foto_urls.`,
+    };
+  }
+
+  const sanitized: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") {
+      return { urls: [], error: "Ogni elemento di foto_urls deve essere una stringa URL." };
+    }
+    const url = item.trim();
+    const lower = url.toLowerCase();
+    if (!url) continue;
+    if (lower.startsWith("data:") || lower.includes(";base64,") || lower.startsWith("javascript:")) {
+      return {
+        urls: [],
+        error: "Upload Base64 non consentito in foto_urls: usa solo URL HTTPS o percorsi remoti.",
+      };
+    }
+    if (url.length > 2048) {
+      return { urls: [], error: "URL foto troppo lungo (max 2048 caratteri)." };
+    }
+    if (!lower.startsWith("https://") && !lower.startsWith("http://") && !url.startsWith("/")) {
+      return {
+        urls: [],
+        error: "Ogni URL in foto_urls deve iniziare con https://, http:// o /.",
+      };
+    }
+    sanitized.push(url);
+  }
+
+  return { urls: sanitized };
+}
+
+function parseJsonObjectField(
+  raw: unknown,
+  fieldName: string
+): { value: Record<string, unknown>; error?: string } {
+  if (raw === null || raw === undefined) return { value: {} };
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    return { value: {}, error: `Il campo ${fieldName} deve essere un oggetto JSON.` };
+  }
+  const binaryError = containsBase64OrBinaryPayload(raw);
+  if (binaryError) {
+    return { value: {}, error: `${fieldName}: ${binaryError}` };
+  }
+  return { value: raw as Record<string, unknown> };
+}
+
+export async function onRequest(context: CloudflarePagesContext): Promise<Response> {
+  const { request, env } = context;
+
+  // Gestione preflight CORS
+  if (request.method === "OPTIONS") {
+    return new Response(null, {
+      status: 204,
+      headers: buildSecurityHeaders(request),
+    });
+  }
+
+  if (request.method !== "GET" && request.method !== "POST") {
+    return jsonResponse(request, 405, {
+      ok: false,
+      code: "METHOD_NOT_ALLOWED",
+      error: "Metodo non supportato. Usa GET o POST.",
+    });
+  }
+
+  const dbUrl = env.NEON_GESTIONALE_DATABASE_URL?.trim();
+  if (!dbUrl) {
+    return jsonResponse(request, 500, {
+      ok: false,
+      code: "MISSING_DB_CONFIG",
+      error: "Variabile NEON_GESTIONALE_DATABASE_URL non configurata sul server.",
+    });
+  }
+
+  const sql = neon(dbUrl);
+
+  try {
+    if (request.method === "GET") {
+      return await handleGet(request, sql);
+    }
+    return await handlePost(request, sql);
+  } catch (err) {
+    console.error("[api/gestionale] Errore query Neon:", err);
+    return jsonResponse(request, 502, {
+      ok: false,
+      code: "DATABASE_ERROR",
+      error: "Errore temporaneo nella comunicazione con il database Neon.",
+    });
+  }
+}
+
+interface AccessEvaluationResult {
+  accessState: AccessState;
+  canUseCloud: boolean;
+  canUseAdvanced: boolean;
+  daysRemaining: number;
+  trial: Record<string, unknown> | null;
+  profilo: Record<string, unknown> | null;
+  reason: string;
+}
+
+function isPlanActive(profilo: Record<string, unknown> | null): boolean {
+  if (!profilo) return false;
+  const stato = String(profilo.piano_stato || "").trim().toLowerCase();
+  if (stato !== "active" && stato !== "attivo" && stato !== "pro") {
+    return false;
+  }
+  if (!profilo.piano_scadenza) return true;
+  const expMs = Date.parse(String(profilo.piano_scadenza));
+  return Number.isFinite(expMs) && expMs > Date.now();
+}
+
+async function evaluateAccessAndPlan(
+  sql: NeonQueryFunction<false, false>,
+  params: {
+    userId: string | null;
+    deviceId: string | null;
+    profiloId: string | null;
+    autoRegisterDeviceTrial: boolean;
+  }
+): Promise<AccessEvaluationResult> {
+  let trialRow: Record<string, unknown> | null = null;
+  let profiloRow: Record<string, unknown> | null = null;
+
+  // 1. Lookup o registrazione automatica (su richiesta esplicita) in device_trials
+  if (params.deviceId) {
+    if (params.autoRegisterDeviceTrial) {
+      const validProfiloUuid = isUuid(params.profiloId)
+        ? params.profiloId
+        : isUuid(params.userId)
+          ? params.userId
+          : null;
+      const inserted = await sql`
+        INSERT INTO device_trials (
+          device_id,
+          user_id,
+          profilo_id,
+          started_at,
+          expires_at,
+          is_active,
+          created_at,
+          updated_at
+        )
+        VALUES (
+          ${params.deviceId},
+          ${params.userId},
+          ${validProfiloUuid}::uuid,
+          NOW(),
+          NOW() + INTERVAL '7 days',
+          true,
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT (device_id) DO UPDATE SET
+          user_id = COALESCE(device_trials.user_id, EXCLUDED.user_id),
+          profilo_id = COALESCE(device_trials.profilo_id, EXCLUDED.profilo_id),
+          is_active = (device_trials.is_active AND device_trials.expires_at > NOW()),
+          updated_at = NOW()
+        RETURNING
+          device_id, user_id, profilo_id, started_at,
+          expires_at, (expires_at > NOW() AND is_active) AS is_active,
+          created_at, updated_at
+      `;
+      trialRow = inserted[0] ?? null;
+    } else {
+      const rows = await sql`
+        SELECT
+          device_id, user_id, profilo_id, started_at,
+          expires_at, (expires_at > NOW() AND is_active) AS is_active,
+          created_at, updated_at
+        FROM device_trials
+        WHERE device_id = ${params.deviceId}
+        LIMIT 1
+      `;
+      trialRow = rows[0] ?? null;
+    }
+  } else if (params.userId) {
+    const rows = await sql`
+      SELECT
+        device_id, user_id, profilo_id, started_at,
+        expires_at, (expires_at > NOW() AND is_active) AS is_active,
+        created_at, updated_at
+      FROM device_trials
+      WHERE user_id = ${params.userId}
+      ORDER BY expires_at DESC
+      LIMIT 1
+    `;
+    trialRow = rows[0] ?? null;
+  }
+
+  // 2. Lookup profilo su Neon (per profiloId / userId UUID / profilo_id collegato al trial)
+  const targetProfiloUuid = isUuid(params.profiloId)
+    ? params.profiloId
+    : isUuid(params.userId)
+      ? params.userId
+      : isUuid(trialRow?.profilo_id)
+        ? String(trialRow?.profilo_id)
+        : null;
+
+  if (targetProfiloUuid) {
+    const profRows = await sql`
+      SELECT
+        id, email, nome_completo, ragione_sociale, partita_iva,
+        telefono, comune, provincia, ruolo, piano_stato,
+        piano_scadenza, created_at, updated_at
+      FROM profili
+      WHERE id = ${targetProfiloUuid}::uuid
+      LIMIT 1
+    `;
+    profiloRow = profRows[0] ?? null;
+  }
+
+  // 3. Abbonamento completo attivo -> accesso pieno
+  if (isPlanActive(profiloRow)) {
+    return {
+      accessState: "active",
+      canUseCloud: true,
+      canUseAdvanced: true,
+      daysRemaining: 0,
+      trial: trialRow,
+      profilo: profiloRow,
+      reason: "Abbonamento CasaLavoroPRO attivo.",
+    };
+  }
+
+  // 4. Periodo di prova dispositivo attivo -> accesso consentito in prova
+  const trialExpiresMs = trialRow?.expires_at
+    ? Date.parse(String(trialRow.expires_at))
+    : Number.NaN;
+  const trialActive =
+    Boolean(trialRow?.is_active) && Number.isFinite(trialExpiresMs) && trialExpiresMs > Date.now();
+
+  if (trialActive) {
+    const daysRemaining = Math.max(
+      1,
+      Math.ceil((trialExpiresMs - Date.now()) / (24 * 60 * 60 * 1000))
+    );
+    return {
+      accessState: "trial_active",
+      canUseCloud: true,
+      canUseAdvanced: true,
+      daysRemaining,
+      trial: trialRow,
+      profilo: profiloRow,
+      reason: `Periodo di prova attivo (${daysRemaining} giorni rimanenti).`,
+    };
+  }
+
+  // 5. Prova scaduta o non presente -> blocca funzioni avanzate/cloud
+  if (profiloRow) {
+    return {
+      accessState: "needs_subscription",
+      canUseCloud: false,
+      canUseAdvanced: false,
+      daysRemaining: 0,
+      trial: trialRow,
+      profilo: profiloRow,
+      reason:
+        "Periodo di prova terminato. Attiva l'abbonamento completo (sito + gestionale) per sbloccare sync cloud e funzioni avanzate.",
+    };
+  }
+
+  return {
+    accessState: "needs_registration",
+    canUseCloud: false,
+    canUseAdvanced: false,
+    daysRemaining: 0,
+    trial: trialRow,
+    profilo: null,
+    reason:
+      "Periodo di prova terminato. Registrati su CasaLavoroPRO e attiva l'abbonamento completo per continuare con cloud e funzioni avanzate.",
+  };
+}
+
+function accessBlockedResponse(
+  request: Request,
+  access: AccessEvaluationResult
+): Response {
+  return jsonResponse(request, 403, {
+    ok: false,
+    code: "ACCESS_BLOCKED",
+    accessState: access.accessState,
+    trial: access.trial,
+    profilo: access.profilo,
+    error: access.reason,
+  });
+}
+
+async function handleGet(
+  request: Request,
+  sql: NeonQueryFunction<false, false>
+): Promise<Response> {
+  const url = new URL(request.url);
+  const rawResource = url.searchParams.get("resource")?.trim() as GestionaleResource | undefined;
+
+  if (!rawResource || !ALLOWED_RESOURCES.has(rawResource)) {
+    return jsonResponse(request, 400, {
+      ok: false,
+      code: "INVALID_RESOURCE",
+      error:
+        "Parametro 'resource' mancante o non valido. Valori ammessi: access_status, preventivi, interventi, impostazioni_utente, device_trials, profili.",
+    });
+  }
+
+  const userId = normalizeRequiredId(url.searchParams.get("userId"));
+  const deviceId = normalizeRequiredId(url.searchParams.get("deviceId"));
+  const profiloId = normalizeRequiredId(url.searchParams.get("profiloId"));
+  const limit = parseLimit(url.searchParams.get("limit"));
+
+  switch (rawResource) {
+    case "access_status": {
+      if (!deviceId && !userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_IDENTIFIER",
+          error: "Specifica almeno 'deviceId' o 'userId' per verificare lo stato di accesso.",
+        });
+      }
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource: rawResource,
+        ...access,
+      });
+    }
+
+    case "preventivi": {
+      if (!userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_USER_ID",
+          error: "Parametro obbligatorio 'userId' mancante per la risorsa preventivi.",
+        });
+      }
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+      if (!access.canUseCloud) {
+        return accessBlockedResponse(request, access);
+      }
+      const rows = await sql`
+        SELECT
+          id,
+          profilo_id,
+          user_id,
+          numero_preventivo,
+          cliente_nome,
+          cliente_contatto,
+          titolo,
+          stato,
+          imponibile,
+          iva_importo,
+          totale,
+          dati_json,
+          created_at,
+          updated_at
+        FROM preventivi
+        WHERE user_id = ${userId}
+        ORDER BY updated_at DESC
+        LIMIT ${limit}
+      `;
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource: rawResource,
+        items: rows,
+        count: rows.length,
+      });
+    }
+
+    case "interventi": {
+      if (!userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_USER_ID",
+          error: "Parametro obbligatorio 'userId' mancante per la risorsa interventi.",
+        });
+      }
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+      if (!access.canUseCloud) {
+        return accessBlockedResponse(request, access);
+      }
+      const rows = await sql`
+        SELECT
+          id,
+          profilo_id,
+          user_id,
+          preventivo_id,
+          titolo,
+          luogo,
+          data_intervento,
+          stato,
+          note,
+          foto_urls,
+          created_at,
+          updated_at
+        FROM interventi
+        WHERE user_id = ${userId}
+        ORDER BY updated_at DESC
+        LIMIT ${limit}
+      `;
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource: rawResource,
+        items: rows,
+        count: rows.length,
+      });
+    }
+
+    case "impostazioni_utente": {
+      if (!userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_USER_ID",
+          error: "Parametro obbligatorio 'userId' mancante per impostazioni_utente.",
+        });
+      }
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+      if (!access.canUseCloud) {
+        return accessBlockedResponse(request, access);
+      }
+      const rows = await sql`
+        SELECT
+          user_id,
+          profilo_id,
+          tariffa_oraria,
+          aliquota_iva,
+          prefisso_preventivo,
+          note_footer,
+          dati_azienda_json,
+          updated_at
+        FROM impostazioni_utente
+        WHERE user_id = ${userId}
+        LIMIT 1
+      `;
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource: rawResource,
+        item: rows[0] ?? null,
+      });
+    }
+
+    case "device_trials": {
+      if (!deviceId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_DEVICE_ID",
+          error: "Parametro obbligatorio 'deviceId' mancante per device_trials.",
+        });
+      }
+      const rows = await sql`
+        SELECT
+          device_id,
+          user_id,
+          profilo_id,
+          started_at,
+          expires_at,
+          (expires_at > NOW() AND is_active) AS is_active,
+          created_at,
+          updated_at
+        FROM device_trials
+        WHERE device_id = ${deviceId}
+        LIMIT 1
+      `;
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource: rawResource,
+        item: rows[0] ?? null,
+      });
+    }
+
+    case "profili": {
+      if (!userId || !isUuid(userId)) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "INVALID_USER_ID",
+          error: "Parametro obbligatorio 'userId' mancante o non in formato UUID valido per profili.",
+        });
+      }
+      const rows = await sql`
+        SELECT
+          id,
+          email,
+          nome_completo,
+          ragione_sociale,
+          partita_iva,
+          telefono,
+          comune,
+          provincia,
+          ruolo,
+          piano_stato,
+          piano_scadenza,
+          created_at,
+          updated_at
+        FROM profili
+        WHERE id = ${userId}::uuid
+        LIMIT 1
+      `;
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource: rawResource,
+        item: rows[0] ?? null,
+      });
+    }
+  }
+}
+
+async function handlePost(
+  request: Request,
+  sql: NeonQueryFunction<false, false>
+): Promise<Response> {
+  const contentType = request.headers.get("Content-Type") || "";
+  if (!contentType.toLowerCase().includes("application/json")) {
+    return jsonResponse(request, 415, {
+      ok: false,
+      code: "UNSUPPORTED_MEDIA_TYPE",
+      error: "Content-Type deve essere application/json.",
+    });
+  }
+
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader) {
+    const declaredSize = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declaredSize) && declaredSize > MAX_BODY_BYTES) {
+      return jsonResponse(request, 413, {
+        ok: false,
+        code: "PAYLOAD_TOO_LARGE",
+        error: "Payload troppo grande (limite 256 KB, upload Base64 non consentiti).",
+      });
+    }
+  }
+
+  let rawText: string;
+  try {
+    rawText = await request.text();
+  } catch {
+    return jsonResponse(request, 400, {
+      ok: false,
+      code: "INVALID_BODY",
+      error: "Impossibile leggere il corpo della richiesta.",
+    });
+  }
+
+  if (new TextEncoder().encode(rawText).byteLength > MAX_BODY_BYTES) {
+    return jsonResponse(request, 413, {
+      ok: false,
+      code: "PAYLOAD_TOO_LARGE",
+      error: "Payload troppo grande (limite 256 KB, upload Base64 non consentiti).",
+    });
+  }
+
+  let body: Record<string, unknown>;
+  try {
+    const parsed = JSON.parse(rawText);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Body non oggetto");
+    }
+    body = parsed as Record<string, unknown>;
+  } catch {
+    return jsonResponse(request, 400, {
+      ok: false,
+      code: "INVALID_JSON",
+      error: "Corpo JSON non valido.",
+    });
+  }
+
+  const resource = body.resource as GestionaleResource | undefined;
+  if (!resource || !ALLOWED_RESOURCES.has(resource)) {
+    return jsonResponse(request, 400, {
+      ok: false,
+      code: "INVALID_RESOURCE",
+      error:
+        "Campo 'resource' mancante o non valido. Valori ammessi: access_status, preventivi, interventi, impostazioni_utente, device_trials, profili.",
+    });
+  }
+
+  const userId = normalizeRequiredId(body.userId);
+  const deviceId = normalizeRequiredId(body.deviceId);
+  const bodyProfiloId = normalizeRequiredId(body.profiloId);
+  const rawPayload = body.payload !== undefined ? body.payload : body.data;
+  const data =
+    rawPayload && typeof rawPayload === "object" && !Array.isArray(rawPayload)
+      ? (rawPayload as Record<string, unknown>)
+      : null;
+
+  if (!data && resource !== "access_status") {
+    return jsonResponse(request, 400, {
+      ok: false,
+      code: "MISSING_DATA",
+      error: "Campo oggetto 'payload' (o 'data') obbligatorio nella richiesta POST.",
+    });
+  }
+
+  switch (resource) {
+    case "access_status": {
+      if (!deviceId && !userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_IDENTIFIER",
+          error: "Specifica 'deviceId' o 'userId' per verificare accesso e prova.",
+        });
+      }
+      if (
+        data &&
+        ("expires_at" in data ||
+          "started_at" in data ||
+          "is_active" in data ||
+          "trial_days" in data ||
+          "trialDays" in data ||
+          "duration" in data ||
+          "duration_days" in data ||
+          "piano_stato" in data ||
+          "piano_scadenza" in data)
+      ) {
+        return jsonResponse(request, 403, {
+          ok: false,
+          code: "FORBIDDEN_SERVER_MANAGED_FIELD",
+          error:
+            "Date di prova, durata e stato piano sono gestiti esclusivamente dal server.",
+        });
+      }
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId: bodyProfiloId ?? normalizeRequiredId(data?.profilo_id),
+        autoRegisterDeviceTrial: Boolean(deviceId),
+      });
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource,
+        ...access,
+      });
+    }
+
+    case "preventivi": {
+      if (!userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_USER_ID",
+          error: "Campo obbligatorio 'userId' mancante per preventivi.",
+        });
+      }
+
+      const id = isUuid(data!.id) ? data!.id.trim() : null;
+      const profiloId = isUuid(data!.profilo_id) ? data!.profilo_id.trim() : bodyProfiloId;
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+      if (!access.canUseCloud) {
+        return accessBlockedResponse(request, access);
+      }
+      if (data.id !== undefined && data.id !== null && data.id !== "" && !id) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "INVALID_ID",
+          error: "Il campo 'data.id' di preventivi deve essere un UUID valido.",
+        });
+      }
+
+      const { value: datiJson, error: datiErr } = parseJsonObjectField(data.dati_json, "dati_json");
+      if (datiErr) {
+        return jsonResponse(request, 400, { ok: false, code: "INVALID_DATI_JSON", error: datiErr });
+      }
+
+      const numeroPreventivo = normalizeOptionalString(data.numero_preventivo, 64);
+      const clienteNome = normalizeOptionalString(data.cliente_nome, 160) || "Cliente Cantiere";
+      const clienteContatto = normalizeOptionalString(data.cliente_contatto, 120);
+      const titolo = normalizeOptionalString(data.titolo, 300) || "Preventivo";
+      const stato = normalizeOptionalString(data.stato, 32) || "Bozza";
+      const imponibile = Math.max(0, parseOptionalNumber(data.imponibile, 0));
+      const ivaImporto = Math.max(0, parseOptionalNumber(data.iva_importo, 0));
+      const totale = Math.max(0, parseOptionalNumber(data.totale, imponibile + ivaImporto));
+      const datiJsonStr = JSON.stringify(datiJson);
+
+      const targetId = id ?? crypto.randomUUID();
+      const rows = id
+        ? await sql`
+            INSERT INTO preventivi (
+              id,
+              profilo_id,
+              user_id,
+              numero_preventivo,
+              cliente_nome,
+              cliente_contatto,
+              titolo,
+              stato,
+              imponibile,
+              iva_importo,
+              totale,
+              dati_json,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              ${targetId}::uuid,
+              ${profiloId}::uuid,
+              ${userId},
+              ${numeroPreventivo},
+              ${clienteNome},
+              ${clienteContatto},
+              ${titolo},
+              ${stato},
+              ${imponibile},
+              ${ivaImporto},
+              ${totale},
+              ${datiJsonStr}::jsonb,
+              NOW(),
+              NOW()
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              profilo_id = COALESCE(EXCLUDED.profilo_id, preventivi.profilo_id),
+              numero_preventivo = EXCLUDED.numero_preventivo,
+              cliente_nome = EXCLUDED.cliente_nome,
+              cliente_contatto = EXCLUDED.cliente_contatto,
+              titolo = EXCLUDED.titolo,
+              stato = EXCLUDED.stato,
+              imponibile = EXCLUDED.imponibile,
+              iva_importo = EXCLUDED.iva_importo,
+              totale = EXCLUDED.totale,
+              dati_json = EXCLUDED.dati_json,
+              updated_at = NOW()
+            WHERE preventivi.user_id = ${userId}
+            RETURNING
+              id, profilo_id, user_id, numero_preventivo, cliente_nome,
+              cliente_contatto, titolo, stato, imponibile, iva_importo,
+              totale, dati_json, created_at, updated_at
+          `
+        : await sql`
+            INSERT INTO preventivi (
+              id,
+              profilo_id,
+              user_id,
+              numero_preventivo,
+              cliente_nome,
+              cliente_contatto,
+              titolo,
+              stato,
+              imponibile,
+              iva_importo,
+              totale,
+              dati_json,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              ${targetId}::uuid,
+              ${profiloId}::uuid,
+              ${userId},
+              ${numeroPreventivo},
+              ${clienteNome},
+              ${clienteContatto},
+              ${titolo},
+              ${stato},
+              ${imponibile},
+              ${ivaImporto},
+              ${totale},
+              ${datiJsonStr}::jsonb,
+              NOW(),
+              NOW()
+            )
+            RETURNING
+              id, profilo_id, user_id, numero_preventivo, cliente_nome,
+              cliente_contatto, titolo, stato, imponibile, iva_importo,
+              totale, dati_json, created_at, updated_at
+          `;
+
+      if (rows.length === 0) {
+        return jsonResponse(request, 403, {
+          ok: false,
+          code: "FORBIDDEN_RECORD",
+          error: "Impossibile aggiornare il preventivo: UUID associato a un altro utente.",
+        });
+      }
+
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource,
+        item: rows[0],
+      });
+    }
+
+    case "interventi": {
+      if (!userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_USER_ID",
+          error: "Campo obbligatorio 'userId' mancante per interventi.",
+        });
+      }
+
+      const id = isUuid(data!.id) ? data!.id.trim() : null;
+      const profiloId = isUuid(data!.profilo_id) ? data!.profilo_id.trim() : bodyProfiloId;
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+      if (!access.canUseCloud) {
+        return accessBlockedResponse(request, access);
+      }
+      const preventivoId = isUuid(data!.preventivo_id) ? data!.preventivo_id.trim() : null;
+      if (data.id !== undefined && data.id !== null && data.id !== "" && !id) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "INVALID_ID",
+          error: "Il campo 'data.id' di interventi deve essere un UUID valido.",
+        });
+      }
+
+      const { urls: fotoUrls, error: fotoErr } = validateFotoUrls(data.foto_urls);
+      if (fotoErr) {
+        return jsonResponse(request, 400, { ok: false, code: "INVALID_FOTO_URLS", error: fotoErr });
+      }
+
+      const titolo = normalizeOptionalString(data.titolo, 240);
+      if (!titolo) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_TITLE",
+          error: "Il campo 'data.titolo' è obbligatorio per interventi.",
+        });
+      }
+
+      const luogo = normalizeOptionalString(data.luogo, 240);
+      const stato = normalizeOptionalString(data.stato, 40) || "pianificato";
+      const note = normalizeOptionalString(data.note, 2000);
+      const rawDate = normalizeOptionalString(data.data_intervento, 64);
+      const dataIntervento =
+        rawDate && !Number.isNaN(Date.parse(rawDate)) ? new Date(rawDate).toISOString() : null;
+      const fotoUrlsJson = JSON.stringify(fotoUrls);
+
+      const targetId = id ?? crypto.randomUUID();
+      const rows = id
+        ? await sql`
+            INSERT INTO interventi (
+              id,
+              profilo_id,
+              user_id,
+              preventivo_id,
+              titolo,
+              luogo,
+              data_intervento,
+              stato,
+              note,
+              foto_urls,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              ${targetId}::uuid,
+              ${profiloId}::uuid,
+              ${userId},
+              ${preventivoId}::uuid,
+              ${titolo},
+              ${luogo},
+              ${dataIntervento}::timestamptz,
+              ${stato},
+              ${note},
+              ${fotoUrlsJson}::jsonb,
+              NOW(),
+              NOW()
+            )
+            ON CONFLICT (id) DO UPDATE SET
+              profilo_id = COALESCE(EXCLUDED.profilo_id, interventi.profilo_id),
+              preventivo_id = EXCLUDED.preventivo_id,
+              titolo = EXCLUDED.titolo,
+              luogo = EXCLUDED.luogo,
+              data_intervento = EXCLUDED.data_intervento,
+              stato = EXCLUDED.stato,
+              note = EXCLUDED.note,
+              foto_urls = EXCLUDED.foto_urls,
+              updated_at = NOW()
+            WHERE interventi.user_id = ${userId}
+            RETURNING
+              id, profilo_id, user_id, preventivo_id, titolo, luogo,
+              data_intervento, stato, note, foto_urls, created_at, updated_at
+          `
+        : await sql`
+            INSERT INTO interventi (
+              id,
+              profilo_id,
+              user_id,
+              preventivo_id,
+              titolo,
+              luogo,
+              data_intervento,
+              stato,
+              note,
+              foto_urls,
+              created_at,
+              updated_at
+            )
+            VALUES (
+              ${targetId}::uuid,
+              ${profiloId}::uuid,
+              ${userId},
+              ${preventivoId}::uuid,
+              ${titolo},
+              ${luogo},
+              ${dataIntervento}::timestamptz,
+              ${stato},
+              ${note},
+              ${fotoUrlsJson}::jsonb,
+              NOW(),
+              NOW()
+            )
+            RETURNING
+              id, profilo_id, user_id, preventivo_id, titolo, luogo,
+              data_intervento, stato, note, foto_urls, created_at, updated_at
+          `;
+
+      if (rows.length === 0) {
+        return jsonResponse(request, 403, {
+          ok: false,
+          code: "FORBIDDEN_RECORD",
+          error: "Impossibile aggiornare l'intervento: UUID associato a un altro utente.",
+        });
+      }
+
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource,
+        item: rows[0],
+      });
+    }
+
+    case "impostazioni_utente": {
+      if (!userId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_USER_ID",
+          error: "Campo obbligatorio 'userId' mancante per impostazioni_utente.",
+        });
+      }
+
+      const profiloId = isUuid(data!.profilo_id) ? data!.profilo_id.trim() : bodyProfiloId;
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+      if (!access.canUseCloud) {
+        return accessBlockedResponse(request, access);
+      }
+      const tariffaOraria = Math.max(0, parseOptionalNumber(data.tariffa_oraria, 35));
+      const aliquotaIva = Math.max(0, Math.min(100, parseOptionalNumber(data.aliquota_iva, 22)));
+      const prefissoPreventivo = normalizeOptionalString(data.prefisso_preventivo, 24) || "PRV";
+      const noteFooter = normalizeOptionalString(data.note_footer, 1000);
+      const { value: datiAzienda, error: azErr } = parseJsonObjectField(
+        data.dati_azienda_json,
+        "dati_azienda_json"
+      );
+      if (azErr) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "INVALID_DATI_AZIENDA_JSON",
+          error: azErr,
+        });
+      }
+      const datiAziendaStr = JSON.stringify(datiAzienda);
+
+      const rows = await sql`
+        INSERT INTO impostazioni_utente (
+          user_id,
+          profilo_id,
+          tariffa_oraria,
+          aliquota_iva,
+          prefisso_preventivo,
+          note_footer,
+          dati_azienda_json,
+          updated_at
+        )
+        VALUES (
+          ${userId},
+          ${profiloId}::uuid,
+          ${tariffaOraria},
+          ${aliquotaIva},
+          ${prefissoPreventivo},
+          ${noteFooter},
+          ${datiAziendaStr}::jsonb,
+          NOW()
+        )
+        ON CONFLICT (user_id) DO UPDATE SET
+          profilo_id = COALESCE(EXCLUDED.profilo_id, impostazioni_utente.profilo_id),
+          tariffa_oraria = EXCLUDED.tariffa_oraria,
+          aliquota_iva = EXCLUDED.aliquota_iva,
+          prefisso_preventivo = EXCLUDED.prefisso_preventivo,
+          note_footer = EXCLUDED.note_footer,
+          dati_azienda_json = EXCLUDED.dati_azienda_json,
+          updated_at = NOW()
+        RETURNING
+          user_id, profilo_id, tariffa_oraria, aliquota_iva,
+          prefisso_preventivo, note_footer, dati_azienda_json, updated_at
+      `;
+
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource,
+        item: rows[0],
+      });
+    }
+
+    case "device_trials": {
+      if (!deviceId) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "MISSING_DEVICE_ID",
+          error: "Campo obbligatorio 'deviceId' mancante per device_trials.",
+        });
+      }
+
+      if (
+        data &&
+        ("expires_at" in data ||
+          "started_at" in data ||
+          "is_active" in data ||
+          "trial_days" in data ||
+          "trialDays" in data ||
+          "duration" in data ||
+          "duration_days" in data)
+      ) {
+        return jsonResponse(request, 403, {
+          ok: false,
+          code: "FORBIDDEN_TRIAL_OVERRIDE",
+          error:
+            "Scadenza e stato della prova sono calcolati esclusivamente sul server (NOW() + INTERVAL '7 days').",
+        });
+      }
+
+      const profiloId = isUuid(data!.profilo_id)
+        ? data!.profilo_id.trim()
+        : isUuid(bodyProfiloId)
+          ? bodyProfiloId
+          : null;
+      const linkedUserId = normalizeRequiredId(userId ?? data!.user_id);
+
+      // Le date del trial sono sempre calcolate sul server per impedire estensioni lato client.
+      const rows = await sql`
+        INSERT INTO device_trials (
+          device_id,
+          user_id,
+          profilo_id,
+          started_at,
+          expires_at,
+          is_active,
+          created_at,
+          updated_at
+        )
+        VALUES (
+          ${deviceId},
+          ${linkedUserId},
+          ${profiloId}::uuid,
+          NOW(),
+          NOW() + INTERVAL '7 days',
+          true,
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT (device_id) DO UPDATE SET
+          user_id = COALESCE(device_trials.user_id, EXCLUDED.user_id),
+          profilo_id = COALESCE(device_trials.profilo_id, EXCLUDED.profilo_id),
+          is_active = (device_trials.is_active AND device_trials.expires_at > NOW()),
+          updated_at = NOW()
+        RETURNING
+          device_id, user_id, profilo_id, started_at,
+          expires_at, (expires_at > NOW() AND is_active) AS is_active,
+          created_at, updated_at
+      `;
+
+      const access = await evaluateAccessAndPlan(sql, {
+        userId: linkedUserId,
+        deviceId,
+        profiloId,
+        autoRegisterDeviceTrial: false,
+      });
+
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource,
+        item: rows[0],
+        access,
+      });
+    }
+
+    case "profili": {
+      if (!userId || !isUuid(userId)) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "INVALID_USER_ID",
+          error: "Campo obbligatorio 'userId' (UUID valido) mancante per profili.",
+        });
+      }
+
+      if (
+        data &&
+        ("piano_stato" in data ||
+          "piano_scadenza" in data ||
+          "stripe_customer_id" in data ||
+          "stripe_subscription_id" in data)
+      ) {
+        return jsonResponse(request, 403, {
+          ok: false,
+          code: "FORBIDDEN_PLAN_OVERRIDE",
+          error:
+            "piano_stato, piano_scadenza e campi Stripe non possono essere impostati o modificati dal client.",
+        });
+      }
+
+      const email = normalizeOptionalString(data!.email, 254);
+      if (!email || !email.includes("@")) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "INVALID_EMAIL",
+          error: "Il campo 'email' è obbligatorio e deve essere valido.",
+        });
+      }
+
+      const nomeCompleto = normalizeOptionalString(data!.nome_completo, 160);
+      const ragioneSociale = normalizeOptionalString(data!.ragione_sociale, 200);
+      const partitaIva = normalizeOptionalString(data!.partita_iva, 32);
+      const telefono = normalizeOptionalString(data!.telefono, 40);
+      const comune = normalizeOptionalString(data!.comune, 120);
+      const provincia = normalizeOptionalString(data!.provincia, 16);
+      const ruolo = data!.ruolo === "privato" ? "privato" : "azienda";
+
+      // Nota sicurezza: piano_stato, piano_scadenza e campi Stripe non sono modificabili dal client.
+      const rows = await sql`
+        INSERT INTO profili (
+          id,
+          email,
+          nome_completo,
+          ragione_sociale,
+          partita_iva,
+          telefono,
+          comune,
+          provincia,
+          ruolo,
+          piano_stato,
+          created_at,
+          updated_at
+        )
+        VALUES (
+          ${userId}::uuid,
+          ${email.toLowerCase()},
+          ${nomeCompleto},
+          ${ragioneSociale},
+          ${partitaIva},
+          ${telefono},
+          ${comune},
+          ${provincia},
+          ${ruolo},
+          'trial',
+          NOW(),
+          NOW()
+        )
+        ON CONFLICT (id) DO UPDATE SET
+          email = EXCLUDED.email,
+          nome_completo = COALESCE(EXCLUDED.nome_completo, profili.nome_completo),
+          ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profili.ragione_sociale),
+          partita_iva = COALESCE(EXCLUDED.partita_iva, profili.partita_iva),
+          telefono = COALESCE(EXCLUDED.telefono, profili.telefono),
+          comune = COALESCE(EXCLUDED.comune, profili.comune),
+          provincia = COALESCE(EXCLUDED.provincia, profili.provincia),
+          updated_at = NOW()
+        RETURNING
+          id, email, nome_completo, ragione_sociale, partita_iva,
+          telefono, comune, provincia, ruolo, piano_stato,
+          piano_scadenza, created_at, updated_at
+      `;
+
+      // Collega l'eventuale trial esistente su deviceId al nuovo profilo senza modificare expires_at.
+      if (deviceId) {
+        await sql`
+          UPDATE device_trials
+          SET
+            user_id = COALESCE(user_id, ${userId}),
+            profilo_id = COALESCE(profilo_id, ${userId}::uuid),
+            updated_at = NOW()
+          WHERE device_id = ${deviceId}
+        `;
+      }
+
+      const access = await evaluateAccessAndPlan(sql, {
+        userId,
+        deviceId,
+        profiloId: userId,
+        autoRegisterDeviceTrial: false,
+      });
+
+      return jsonResponse(request, 200, {
+        ok: true,
+        resource,
+        item: rows[0],
+        access,
+      });
+    }
+  }
+}

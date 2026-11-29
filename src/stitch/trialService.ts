@@ -1,6 +1,6 @@
 import FingerprintJS from "@fingerprintjs/fingerprintjs";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import { supabase } from "@/lib/supabaseClient";
+import { isSupabaseConfiguredNow, supabase } from "@/lib/supabaseClient";
 
 export type SubscriptionStatus = "trial" | "active" | "expired";
 export type BillingPlanId = "annual" | "monthly";
@@ -259,11 +259,12 @@ export async function checkOrRegisterDeviceTrial(fallbackUser?: {
 } | null): Promise<TrialEvaluation> {
   const visitorId = await getDeviceFingerprint();
 
-  try {
-    const client = supabase as SupabaseClient;
-    if (typeof client.rpc !== "function") {
-      throw new Error("Supabase RPC unavailable");
-    }
+  if (isSupabaseConfiguredNow()) {
+    try {
+      const client = supabase as SupabaseClient;
+      if (typeof client.rpc !== "function") {
+        throw new Error("Supabase RPC unavailable");
+      }
     const { data, error } = await client.rpc("check_or_register_trial", {
       p_device_id: visitorId,
     });
@@ -300,8 +301,9 @@ export async function checkOrRegisterDeviceTrial(fallbackUser?: {
         source: "supabase_rpc",
       });
     }
-  } catch {
-    // Fall back to local fingerprint + Auth user evaluation when RPC is unavailable
+    } catch {
+      // Fall back to local fingerprint + Auth user evaluation when RPC is unavailable
+    }
   }
 
   const localRecord = getOrInitLocalTrialRecord(visitorId);

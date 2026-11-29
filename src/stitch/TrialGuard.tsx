@@ -24,6 +24,7 @@ import {
 interface TrialContextValue {
   trial: TrialEvaluation;
   trialLoading: boolean;
+  isSubscribed: boolean;
   userEmail?: string;
   paywallOpen: boolean;
   openPaywall: () => void;
@@ -50,6 +51,7 @@ const DEFAULT_EVAL = evaluateTrialState({
 const TrialContext = createContext<TrialContextValue>({
   trial: DEFAULT_EVAL,
   trialLoading: true,
+  isSubscribed: false,
   paywallOpen: false,
   openPaywall: () => {},
   closeEarlyPricing: () => {},
@@ -233,10 +235,15 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
     }
   }, [selectedPlan, user?.email]);
 
+  const isSubscribed =
+    user?.subscription_status === "active" ||
+    azienda?.subscription_status === "active";
+
   const value = useMemo<TrialContextValue>(
     () => ({
       trial,
       trialLoading,
+      isSubscribed,
       userEmail: user?.email,
       paywallOpen,
       openPaywall,
@@ -255,6 +262,7 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
     [
       trial,
       trialLoading,
+      isSubscribed,
       user?.email,
       paywallOpen,
       openPaywall,

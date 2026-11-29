@@ -22,7 +22,7 @@ import {
 } from "./pdfGenerator";
 
 export default function WhatsappHubPage() {
-  const { trial, requireActiveTrial, openPaywall, forceExpireAndOpenPaywall } = useTrialSession();
+  const { trial, isSubscribed, requireActiveTrial, openPaywall, forceExpireAndOpenPaywall } = useTrialSession();
   const [chats, setChats] = useState<PocketChat[]>(() => getPocketChats());
   const [selectedId, setSelectedId] = useState<string>(() => getActiveChatId());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -30,7 +30,7 @@ export default function WhatsappHubPage() {
 
   useEffect(() => {
     let active = true;
-    void fetchCloudQuotes().then((cloudChats) => {
+    void fetchCloudQuotes(isSubscribed).then((cloudChats) => {
       if (active && cloudChats && cloudChats.length > 0) {
         setChats(cloudChats);
       }
@@ -38,7 +38,7 @@ export default function WhatsappHubPage() {
     return () => {
       active = false;
     };
-  }, []);
+  }, [isSubscribed]);
 
   const activeChat = chats.find((c) => c.id === selectedId) || chats[0];
 
@@ -87,7 +87,10 @@ export default function WhatsappHubPage() {
       return;
     }
 
-    const { chats: updated, rlsDenied } = await markChatAsSentWithCloudSync(activeChat.id);
+    const { chats: updated, rlsDenied } = await markChatAsSentWithCloudSync(
+      activeChat.id,
+      isSubscribed
+    );
     if (rlsDenied) {
       forceExpireAndOpenPaywall();
       return;

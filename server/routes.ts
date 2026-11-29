@@ -1,4 +1,6 @@
 import express from "express";
+import dns from "node:dns/promises";
+import net from "node:net";
 import multer from "multer";
 import jwt from "jsonwebtoken";
 import QRCode from "qrcode";
@@ -1209,6 +1211,49 @@ apiRouter.delete("/annunci/:annuncio_id", requireRoles("azienda", "privato"), (r
   res.json({ ok: true });
 });
 
+function isPrivateOrReservedIp(ip: string): boolean {
+  const clean = ip.replace(/^::ffff:/i, "");
+  if (net.isIPv4(clean)) {
+    const parts = clean.split(".").map(Number);
+    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+    const [a, b] = parts;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
+    return false;
+  }
+  const lower = clean.toLowerCase();
+  if (lower === "::1" || lower === "::" || lower.startsWith("fc") || lower.startsWith("fd") || lower.startsWith("fe8") || lower.startsWith("fe9") || lower.startsWith("fea") || lower.startsWith("feb")) {
+    return true;
+  }
+  return false;
+}
+
+async function parseSafeExternalUrl(rawUrl: string): Promise<URL | null> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    if (parsed.username || parsed.password) return null;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal") || host === "metadata.google.internal") {
+      return null;
+    }
+    if (net.isIP(host)) {
+      return isPrivateOrReservedIp(host) ? null : parsed;
+    }
+    const records = await dns.lookup(host, { all: true });
+    if (!records.length || records.some((r) => isPrivateOrReservedIp(r.address))) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 async function addPhotosFromUrls(ownerId: string, annId: string, existing: FotoEntry[], rawUrls: string[]) {
   const seen = new Set<string>();
   const urls: string[] = [];
@@ -1229,7 +1274,15 @@ async function addPhotosFromUrls(ownerId: string, annId: string, existing: FotoE
       continue;
     }
     try {
-      const resp = await fetch(u);
+      const safeUrl = await parseSafeExternalUrl(u);
+      if (!safeUrl) {
+        errori.push({ url: u, motivo: "URL non consentito" });
+        continue;
+      }
+      const resp = await fetch(safeUrl.toString(), {
+        redirect: "error",
+        signal: AbortSignal.timeout(8000),
+      });
       if (!resp.ok) {
         errori.push({ url: u, motivo: "download non riuscito" });
         continue;
@@ -1525,7 +1578,7 @@ apiRouter.post("/prenotazioni/:id/caparra/checkout", requireRoles("privato"), (r
   }
   const importo = p.caparra_importo || calcolaCaparra(p.totale);
   const sessionId = `sim_cap_${newId()}`;
-  const originUrl = String(req.body?.origin_url || "").replace(/\/$/, "");
+  const originUrl = sanitizeCheckoutOrigin(req.body?.origin_url, req);
   db.payment_transactions.push({
     session_id: sessionId,
     user_id: req.user!.id,
@@ -1794,11 +1847,37 @@ apiRouter.get("/billing/trial", requireRoles("azienda"), (req: AuthedRequest, re
   res.json({ eligible, days: 14 });
 });
 
+function sanitizeCheckoutOrigin(rawOrigin: unknown, req: express.Request): string {
+  const fallbackProto = req.headers["x-forwarded-proto"] || req.protocol || "https";
+  const fallbackHost = req.headers["x-forwarded-host"] || req.get("host") || "localhost:3000";
+  const fallback = `${fallbackProto}://${fallbackHost}`;
+  try {
+    const u = new URL(String(rawOrigin || ""));
+    if (u.protocol !== "http:" && u.protocol !== "https:") return fallback;
+    const host = u.hostname.toLowerCase();
+    const reqHost = String(fallbackHost).split(":")[0].toLowerCase();
+    if (
+      host === "casalavoropro.com" ||
+      host === "www.casalavoropro.com" ||
+      host === "casalavoropro.pages.dev" ||
+      host.endsWith(".casalavoropro.pages.dev") ||
+      host.endsWith(".run.app") ||
+      host === "localhost" ||
+      host === reqHost
+    ) {
+      return u.origin;
+    }
+    return fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 apiRouter.post("/payments/checkout", requireRoles("azienda"), (req: AuthedRequest, res) => {
   // TODO: Replace simulated subscription checkout with real payment provider integration
   const az = aziendaForUser(req.user!.id);
   const sessionId = `sim_sub_${newId()}`;
-  const originUrl = String(req.body?.origin_url || "").replace(/\/$/, "");
+  const originUrl = sanitizeCheckoutOrigin(req.body?.origin_url, req);
   if (az) {
     az.plan = "pro";
     az.subscription_status = "active";

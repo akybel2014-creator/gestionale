@@ -3,7 +3,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import type { Request, Response, NextFunction } from "express";
 
-export const JWT_SECRET = process.env.JWT_SECRET || "casalavoropro-dev-secret-key-2026";
+export const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
 export const FOUNDER_LIMIT = 50;
 export const PRO_UPSELL =
   "Funzione riservata al piano PRO. Attiva CasaLavoroPRO con 14 giorni di prova gratuita per sbloccare cantieri, annunci e offerte di lavoro.";
@@ -418,12 +418,15 @@ export function createAuthTokens(userId: string, email: string) {
 export function setAuthCookies(req: Request, res: Response, userId: string, email: string) {
   const { access_token, refresh_token } = createAuthTokens(userId, email);
   const isSecure = req.secure || req.headers["x-forwarded-proto"] === "https";
-  const cookieOpts = {
+  const cookieOpts: Record<string, any> = {
     httpOnly: true,
     path: "/",
     sameSite: (isSecure ? "none" : "lax") as "none" | "lax",
     secure: isSecure,
   };
+  if (isSecure) {
+    cookieOpts.partitioned = true;
+  }
   res.cookie("access_token", access_token, { ...cookieOpts, maxAge: 2 * 60 * 60 * 1000 });
   res.cookie("refresh_token", refresh_token, { ...cookieOpts, maxAge: 14 * 24 * 60 * 60 * 1000 });
   return { access_token, refresh_token };
