@@ -12,14 +12,12 @@ import {
   MessageCircle,
   Percent,
   Phone,
-  Play,
   ShieldCheck,
   UserCheck,
 } from "lucide-react";
 import Logo from "@/components/Logo";
 import {
-  enterPreviewTestProfile,
-  exportLocalBackupPdf,
+  exportLocalBackupJson,
   getLocalPreventivi,
   getLocalProfilo,
   registerOrAccessLocalFirstOnDemand,
@@ -55,8 +53,8 @@ const GESTIONALE_HIGHLIGHTS = [
   },
   {
     icon: Cloud,
-    title: "Local-First, Backup PDF e Cloud Neon",
-    description: "Funziona anche offline: esportazione PDF sempre disponibile e sync cloud su richiesta.",
+    title: "Dati sempre disponibili e Cloud",
+    description: "Funziona anche offline: backup su file sempre scaricabile e sincronizzazione cloud.",
   },
 ];
 
@@ -86,15 +84,7 @@ export default function StitchAuthPage({ onAuthenticated }: StitchAuthPageProps)
     setInfoMsg(null);
   };
 
-  // Accesso immediato in 1 clic con profilo locale/di prova (nessuna chiamata automatica in loop)
-  const handleQuickPreviewEntry = () => {
-    if (submitting) return;
-    setErrorMsg(null);
-    enterPreviewTestProfile();
-    onAuthenticated?.();
-  };
-
-  // Registrazione esplicita su click: salva in locale (Local-First) e sincronizza su Neon senza Supabase
+  // Registrazione esplicita su click: salva in locale (Local-First) e sincronizza su Neon
   const handleRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
@@ -130,9 +120,14 @@ export default function StitchAuthPage({ onAuthenticated }: StitchAuthPageProps)
       const result = await registerOrAccessLocalFirstOnDemand({
         mode: "register",
         email: cleanEmail,
+        password,
         companyName: cleanName,
         formattedPhone,
       });
+      if (!result.ok) {
+        setErrorMsg(result.message);
+        return;
+      }
       setInfoMsg(result.message);
       onAuthenticated?.();
     } catch {
@@ -142,7 +137,7 @@ export default function StitchAuthPage({ onAuthenticated }: StitchAuthPageProps)
     }
   };
 
-  // Accesso esplicito su click: ripristina accesso Local-First e verifica stato su /api/gestionale
+  // Accesso esplicito su click: verifica credenziali su /api/gestionale o offline in modalità Local-First
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     if (submitting) return;
@@ -164,7 +159,12 @@ export default function StitchAuthPage({ onAuthenticated }: StitchAuthPageProps)
       const result = await registerOrAccessLocalFirstOnDemand({
         mode: "login",
         email: cleanEmail,
+        password,
       });
+      if (!result.ok) {
+        setErrorMsg(result.message);
+        return;
+      }
       setInfoMsg(result.message);
       onAuthenticated?.();
     } catch {
@@ -175,8 +175,8 @@ export default function StitchAuthPage({ onAuthenticated }: StitchAuthPageProps)
   };
 
   const handleExportLocalBackup = () => {
-    const filename = exportLocalBackupPdf();
-    setBackupNotice(`Backup PDF scaricato: ${filename}`);
+    const filename = exportLocalBackupJson();
+    setBackupNotice(`File di backup scaricato: ${filename}`);
   };
 
   return (
@@ -481,24 +481,7 @@ export default function StitchAuthPage({ onAuthenticated }: StitchAuthPageProps)
                 </form>
               )}
 
-              {/* Accesso rapido in 1 clic per anteprima/test senza blocchi */}
-              <div className="pt-1 flex flex-col gap-1.5">
-                <button
-                  type="button"
-                  id="auth-quick-preview-btn"
-                  disabled={submitting}
-                  onClick={handleQuickPreviewEntry}
-                  className="w-full min-h-[46px] px-4 rounded-2xl bg-surface-container-low hover:bg-surface-container border border-primary/25 text-primary font-label-md text-label-md font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer disabled:opacity-60"
-                >
-                  <Play className="w-4 h-4 text-secondary-container shrink-0" aria-hidden="true" />
-                  <span>Entra con profilo di prova / anteprima</span>
-                </button>
-                <p className="text-center font-body-sm text-[11px] text-text-muted">
-                  Apre subito dashboard, preventivi, interventi e simulatore stati senza registrazione
-                </p>
-              </div>
-
-              {/* Sezione Local-First e Backup JSON sempre accessibile */}
+              {/* Sezione Backup Locale Dati sempre accessibile */}
               <div className="pt-3 border-t border-border-slate/80 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5">
                 <div className="flex items-center gap-2 text-on-surface-variant font-body-sm text-[12px]">
                   <ShieldCheck className="w-4 h-4 text-status-success shrink-0" aria-hidden="true" />
@@ -513,7 +496,7 @@ export default function StitchAuthPage({ onAuthenticated }: StitchAuthPageProps)
                   className="min-h-[40px] px-3.5 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-sm text-label-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer shrink-0 whitespace-nowrap"
                 >
                   <Download className="w-4 h-4 text-secondary-container shrink-0" aria-hidden="true" />
-                  <span>Esporta Backup</span>
+                  <span>Scarica File di Backup (.json)</span>
                 </button>
               </div>
 

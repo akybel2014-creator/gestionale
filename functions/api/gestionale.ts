@@ -6,6 +6,8 @@ import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
  */
 export interface GestionaleEnv {
   NEON_GESTIONALE_DATABASE_URL?: string;
+  GESTIONALE_SESSION_SECRET?: string;
+  JWT_SECRET?: string;
 }
 
 export interface CloudflarePagesContext {
@@ -14,6 +16,7 @@ export interface CloudflarePagesContext {
 }
 
 type GestionaleResource =
+  | "auth"
   | "access_status"
   | "preventivi"
   | "interventi"
@@ -28,6 +31,7 @@ type AccessState =
   | "active";
 
 const ALLOWED_RESOURCES = new Set<GestionaleResource>([
+  "auth",
   "access_status",
   "preventivi",
   "interventi",
@@ -89,12 +93,42 @@ function buildSecurityHeaders(request: Request): Headers {
 function jsonResponse(
   request: Request,
   status: number,
-  payload: Record<string, unknown>
+  payload: Record<string, unknown>,
+  extraHeaders?: Record<string, string>
 ): Response {
+  const headers = buildSecurityHeaders(request);
+  if (extraHeaders) {
+    for (const [k, v] of Object.entries(extraHeaders)) {
+      headers.set(k, v);
+    }
+  }
   return new Response(JSON.stringify(payload), {
     status,
-    headers: buildSecurityHeaders(request),
+    headers,
   });
+}
+
+function buildSessionCookieHeader(request: Request, token: string): string {
+  const isHttps = request.url.startsWith("https://");
+  return `gestionale_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${isHttps ? "; Secure" : ""}`;
+}
+
+function readSessionCookie(request: Request): string {
+  const cookieHeader = request.headers.get("Cookie") || "";
+  const parts = cookieHeader.split(";");
+  for (const part of parts) {
+    const eqIdx = part.indexOf("=");
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    if (key === "gestionale_session") {
+      try {
+        return decodeURIComponent(part.slice(eqIdx + 1).trim());
+      } catch {
+        return part.slice(eqIdx + 1).trim();
+      }
+    }
+  }
+  return "";
 }
 
 function isUuid(value: unknown): value is string {
@@ -222,6 +256,181 @@ function parseJsonObjectField(
   return { value: raw as Record<string, unknown> };
 }
 
+const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+
+function bytesToBase64Url(bytes: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
+}
+
+function base64UrlToBytes(input: string): Uint8Array<ArrayBuffer> {
+  const padded = input.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((input.length + 3) % 4);
+  const binary = atob(padded);
+  const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function timingSafeEqualBytes(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i += 1) {
+    diff |= a[i] ^ b[i];
+  }
+  return diff === 0;
+}
+
+async function hashPasswordWebCrypto(password: string): Promise<string> {
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const iterations = 100_000;
+  const keyMaterial = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(password),
+    "PBKDF2",
+    false,
+    ["deriveBits"]
+  );
+  const derived = await crypto.subtle.deriveBits(
+    { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+    keyMaterial,
+    256
+  );
+  return `pbkdf2_sha256$${iterations}$${bytesToBase64Url(salt)}$${bytesToBase64Url(new Uint8Array(derived))}`;
+}
+
+async function verifyPasswordWebCrypto(password: string, storedHash: string): Promise<boolean> {
+  const parts = storedHash.split("$");
+  if (parts.length !== 4 || parts[0] !== "pbkdf2_sha256") return false;
+  const iterations = Number.parseInt(parts[1], 10);
+  if (!Number.isFinite(iterations) || iterations < 10_000 || iterations > 500_000) return false;
+  try {
+    const salt = base64UrlToBytes(parts[2]);
+    const expected = base64UrlToBytes(parts[3]);
+    const keyMaterial = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(password),
+      "PBKDF2",
+      false,
+      ["deriveBits"]
+    );
+    const derived = await crypto.subtle.deriveBits(
+      { name: "PBKDF2", salt, iterations, hash: "SHA-256" },
+      keyMaterial,
+      expected.length * 8
+    );
+    return timingSafeEqualBytes(new Uint8Array(derived), expected);
+  } catch {
+    return false;
+  }
+}
+
+async function signSessionToken(
+  userId: string,
+  email: string,
+  secret: string
+): Promise<string> {
+  const payload = {
+    sub: userId,
+    email,
+    exp: Date.now() + SESSION_TTL_MS,
+  };
+  const payloadB64 = bytesToBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
+  const hmacKey = await crypto.subtle.importKey(
+    "raw",
+    new TextEncoder().encode(secret),
+    { name: "HMAC", hash: "SHA-256" },
+    false,
+    ["sign"]
+  );
+  const sigBuf = await crypto.subtle.sign(
+    "HMAC",
+    hmacKey,
+    new TextEncoder().encode(payloadB64)
+  );
+  return `${payloadB64}.${bytesToBase64Url(new Uint8Array(sigBuf))}`;
+}
+
+async function verifySessionToken(
+  request: Request,
+  secret: string
+): Promise<{ sub: string; email: string } | null> {
+  if (!secret) return null;
+  const authHeader = request.headers.get("Authorization") || "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const token = bearerToken || readSessionCookie(request);
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  try {
+    const hmacKey = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const sigBytes = base64UrlToBytes(sigB64);
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      hmacKey,
+      sigBytes,
+      new TextEncoder().encode(payloadB64)
+    );
+    if (!valid) return null;
+    const parsed = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payloadB64))) as {
+      sub?: string;
+      email?: string;
+      exp?: number;
+    };
+    if (!parsed.sub || !parsed.exp || Date.now() > parsed.exp) return null;
+    return { sub: parsed.sub, email: parsed.email || "" };
+  } catch {
+    return null;
+  }
+}
+
+async function ensureCredentialsTable(sql: NeonQueryFunction<false, false>): Promise<void> {
+  await sql`
+    CREATE TABLE IF NOT EXISTS gestionale_credentials (
+      user_id UUID PRIMARY KEY,
+      email TEXT UNIQUE NOT NULL,
+      password_hash TEXT NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `;
+}
+
+async function authorizeUserSession(
+  request: Request,
+  authSecret: string,
+  targetUserId: string | null
+): Promise<Response | null> {
+  if (!authSecret) return null;
+  const session = await verifySessionToken(request, authSecret);
+  if (!session) {
+    return jsonResponse(request, 401, {
+      ok: false,
+      code: "UNAUTHORIZED",
+      error: "Sessione non valida o scaduta. Effettua di nuovo l'accesso.",
+    });
+  }
+  if (targetUserId && session.sub !== targetUserId) {
+    return jsonResponse(request, 403, {
+      ok: false,
+      code: "FORBIDDEN_USER_MISMATCH",
+      error: "Accesso non autorizzato ai dati di un altro utente.",
+    });
+  }
+  return null;
+}
+
 export async function onRequest(context: CloudflarePagesContext): Promise<Response> {
   const { request, env } = context;
 
@@ -250,13 +459,14 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     });
   }
 
+  const authSecret = env.GESTIONALE_SESSION_SECRET?.trim() || env.JWT_SECRET?.trim() || "";
   const sql = neon(dbUrl);
 
   try {
     if (request.method === "GET") {
-      return await handleGet(request, sql);
+      return await handleGet(request, sql, authSecret);
     }
-    return await handlePost(request, sql);
+    return await handlePost(request, sql, authSecret);
   } catch (err) {
     console.error("[api/gestionale] Errore query Neon:", err);
     return jsonResponse(request, 502, {
@@ -466,12 +676,13 @@ function accessBlockedResponse(
 
 async function handleGet(
   request: Request,
-  sql: NeonQueryFunction<false, false>
+  sql: NeonQueryFunction<false, false>,
+  authSecret: string
 ): Promise<Response> {
   const url = new URL(request.url);
   const rawResource = url.searchParams.get("resource")?.trim() as GestionaleResource | undefined;
 
-  if (!rawResource || !ALLOWED_RESOURCES.has(rawResource)) {
+  if (!rawResource || !ALLOWED_RESOURCES.has(rawResource) || rawResource === "auth") {
     return jsonResponse(request, 400, {
       ok: false,
       code: "INVALID_RESOURCE",
@@ -515,6 +726,8 @@ async function handleGet(
           error: "Parametro obbligatorio 'userId' mancante per la risorsa preventivi.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
       const access = await evaluateAccessAndPlan(sql, {
         userId,
         deviceId,
@@ -561,6 +774,8 @@ async function handleGet(
           error: "Parametro obbligatorio 'userId' mancante per la risorsa interventi.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
       const access = await evaluateAccessAndPlan(sql, {
         userId,
         deviceId,
@@ -605,6 +820,8 @@ async function handleGet(
           error: "Parametro obbligatorio 'userId' mancante per impostazioni_utente.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
       const access = await evaluateAccessAndPlan(sql, {
         userId,
         deviceId,
@@ -672,6 +889,8 @@ async function handleGet(
           error: "Parametro obbligatorio 'userId' mancante o non in formato UUID valido per profili.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
       const rows = await sql`
         SELECT
           id,
@@ -702,7 +921,8 @@ async function handleGet(
 
 async function handlePost(
   request: Request,
-  sql: NeonQueryFunction<false, false>
+  sql: NeonQueryFunction<false, false>,
+  authSecret: string
 ): Promise<Response> {
   const contentType = request.headers.get("Content-Type") || "";
   if (!contentType.toLowerCase().includes("application/json")) {
@@ -787,6 +1007,214 @@ async function handlePost(
   }
 
   switch (resource) {
+    case "auth": {
+      const action = String(data?.action || "").trim();
+      const rawEmail = normalizeOptionalString(data?.email, 254)?.toLowerCase() || "";
+      const rawPassword = typeof data?.password === "string" ? data.password : "";
+
+      if (!rawEmail || !rawEmail.includes("@")) {
+        return jsonResponse(request, 400, {
+          ok: false,
+          code: "INVALID_EMAIL",
+          error: "Inserisci un indirizzo email valido.",
+        });
+      }
+
+      if (action === "register") {
+        if (rawPassword.length < 6) {
+          return jsonResponse(request, 400, {
+            ok: false,
+            code: "WEAK_PASSWORD",
+            error: "La password deve avere almeno 6 caratteri.",
+          });
+        }
+
+        await ensureCredentialsTable(sql);
+        const existingCreds = await sql`
+          SELECT user_id FROM gestionale_credentials WHERE email = ${rawEmail} LIMIT 1
+        `;
+        if (existingCreds.length > 0) {
+          return jsonResponse(request, 409, {
+            ok: false,
+            code: "EMAIL_EXISTS",
+            error: "Questa email è già registrata. Vai su Accedi.",
+          });
+        }
+
+        const existingProfiloRows = await sql`
+          SELECT id FROM profili WHERE LOWER(email) = ${rawEmail} LIMIT 1
+        `;
+        const targetUserId =
+          isUuid(existingProfiloRows[0]?.id)
+            ? String(existingProfiloRows[0].id)
+            : isUuid(userId)
+              ? userId
+              : crypto.randomUUID();
+
+        const nomeCompleto = normalizeOptionalString(data?.nome_completo, 160);
+        const ragioneSociale = normalizeOptionalString(data?.ragione_sociale, 200);
+        const telefono = normalizeOptionalString(data?.telefono, 40);
+        const ruolo = data?.ruolo === "privato" ? "privato" : "azienda";
+
+        const profiloRows = await sql`
+          INSERT INTO profili (
+            id, email, nome_completo, ragione_sociale, telefono, ruolo, piano_stato, created_at, updated_at
+          )
+          VALUES (
+            ${targetUserId}::uuid,
+            ${rawEmail},
+            ${nomeCompleto},
+            ${ragioneSociale},
+            ${telefono},
+            ${ruolo},
+            'trial',
+            NOW(),
+            NOW()
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            email = EXCLUDED.email,
+            nome_completo = COALESCE(EXCLUDED.nome_completo, profili.nome_completo),
+            ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profili.ragione_sociale),
+            telefono = COALESCE(EXCLUDED.telefono, profili.telefono),
+            updated_at = NOW()
+          RETURNING
+            id, email, nome_completo, ragione_sociale, partita_iva,
+            telefono, comune, provincia, ruolo, piano_stato,
+            piano_scadenza, created_at, updated_at
+        `;
+
+        const passwordHash = await hashPasswordWebCrypto(rawPassword);
+        await sql`
+          INSERT INTO gestionale_credentials (user_id, email, password_hash, created_at, updated_at)
+          VALUES (${targetUserId}::uuid, ${rawEmail}, ${passwordHash}, NOW(), NOW())
+          ON CONFLICT (user_id) DO UPDATE SET
+            email = EXCLUDED.email,
+            password_hash = EXCLUDED.password_hash,
+            updated_at = NOW()
+        `;
+
+        if (deviceId) {
+          await sql`
+            INSERT INTO device_trials (device_id, user_id, profilo_id, started_at, expires_at, is_active, created_at, updated_at)
+            VALUES (${deviceId}, ${targetUserId}, ${targetUserId}::uuid, NOW(), NOW() + INTERVAL '30 days', true, NOW(), NOW())
+            ON CONFLICT (device_id) DO UPDATE SET
+              user_id = COALESCE(device_trials.user_id, EXCLUDED.user_id),
+              profilo_id = COALESCE(device_trials.profilo_id, EXCLUDED.profilo_id),
+              updated_at = NOW()
+          `;
+        }
+
+        const access = await evaluateAccessAndPlan(sql, {
+          userId: targetUserId,
+          deviceId,
+          profiloId: targetUserId,
+          autoRegisterDeviceTrial: false,
+        });
+        const sessionToken = authSecret
+          ? await signSessionToken(targetUserId, rawEmail, authSecret)
+          : null;
+
+        return jsonResponse(
+          request,
+          200,
+          {
+            ok: true,
+            resource,
+            item: profiloRows[0],
+            access,
+            sessionToken,
+          },
+          sessionToken ? { "Set-Cookie": buildSessionCookieHeader(request, sessionToken) } : undefined
+        );
+      }
+
+      if (action === "login") {
+        if (!rawPassword) {
+          return jsonResponse(request, 400, {
+            ok: false,
+            code: "MISSING_PASSWORD",
+            error: "Inserisci la tua password.",
+          });
+        }
+
+        await ensureCredentialsTable(sql);
+        const credRows = await sql`
+          SELECT user_id, email, password_hash
+          FROM gestionale_credentials
+          WHERE email = ${rawEmail}
+          LIMIT 1
+        `;
+        const cred = credRows[0];
+        if (!cred || typeof cred.password_hash !== "string") {
+          return jsonResponse(request, 401, {
+            ok: false,
+            code: "INVALID_CREDENTIALS",
+            error: "Email o password non validi.",
+          });
+        }
+
+        const validPwd = await verifyPasswordWebCrypto(rawPassword, cred.password_hash);
+        if (!validPwd) {
+          return jsonResponse(request, 401, {
+            ok: false,
+            code: "INVALID_CREDENTIALS",
+            error: "Email o password non validi.",
+          });
+        }
+
+        const targetUserId = String(cred.user_id);
+        const profRows = await sql`
+          SELECT
+            id, email, nome_completo, ragione_sociale, partita_iva,
+            telefono, comune, provincia, ruolo, piano_stato,
+            piano_scadenza, created_at, updated_at
+          FROM profili
+          WHERE id = ${targetUserId}::uuid
+          LIMIT 1
+        `;
+
+        if (deviceId) {
+          await sql`
+            UPDATE device_trials
+            SET
+              user_id = COALESCE(user_id, ${targetUserId}),
+              profilo_id = COALESCE(profilo_id, ${targetUserId}::uuid),
+              updated_at = NOW()
+            WHERE device_id = ${deviceId}
+          `;
+        }
+
+        const access = await evaluateAccessAndPlan(sql, {
+          userId: targetUserId,
+          deviceId,
+          profiloId: targetUserId,
+          autoRegisterDeviceTrial: false,
+        });
+        const sessionToken = authSecret
+          ? await signSessionToken(targetUserId, rawEmail, authSecret)
+          : null;
+
+        return jsonResponse(
+          request,
+          200,
+          {
+            ok: true,
+            resource,
+            item: profRows[0] ?? access.profilo,
+            access,
+            sessionToken,
+          },
+          sessionToken ? { "Set-Cookie": buildSessionCookieHeader(request, sessionToken) } : undefined
+        );
+      }
+
+      return jsonResponse(request, 400, {
+        ok: false,
+        code: "INVALID_AUTH_ACTION",
+        error: "Azione auth non valida (usa 'register' o 'login').",
+      });
+    }
+
     case "access_status": {
       if (!deviceId && !userId) {
         return jsonResponse(request, 400, {
@@ -835,6 +1263,8 @@ async function handlePost(
           error: "Campo obbligatorio 'userId' mancante per preventivi.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
 
       const id = isUuid(data!.id) ? data!.id.trim() : null;
       const profiloId = isUuid(data!.profilo_id) ? data!.profilo_id.trim() : bodyProfiloId;
@@ -985,6 +1415,8 @@ async function handlePost(
           error: "Campo obbligatorio 'userId' mancante per interventi.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
 
       const id = isUuid(data!.id) ? data!.id.trim() : null;
       const profiloId = isUuid(data!.profilo_id) ? data!.profilo_id.trim() : bodyProfiloId;
@@ -1131,6 +1563,8 @@ async function handlePost(
           error: "Campo obbligatorio 'userId' mancante per impostazioni_utente.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
 
       const profiloId = isUuid(data!.profilo_id) ? data!.profilo_id.trim() : bodyProfiloId;
       const access = await evaluateAccessAndPlan(sql, {
@@ -1290,6 +1724,8 @@ async function handlePost(
           error: "Campo obbligatorio 'userId' (UUID valido) mancante per profili.",
         });
       }
+      const authErr = await authorizeUserSession(request, authSecret, userId);
+      if (authErr) return authErr;
 
       if (
         data &&

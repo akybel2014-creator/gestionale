@@ -1,8 +1,8 @@
 /**
  * Servizio Local-First + Accesso/Prova + Sync su richiesta verso Neon (/api/gestionale).
  *
- * - Nessuna chiamata o import di Supabase.
- * - localStorage + esportazione/importazione .json sempre disponibili (anche a prova scaduta).
+ * - Autenticazione e sync gestiti esclusivamente via /api/gestionale (Neon Postgres).
+ * - localStorage + esportazione PDF sempre disponibili (anche a prova scaduta).
  * - Tutte le chiamate a /api/gestionale partono esclusivamente su azione esplicita dell'utente
  *   (mai dentro useEffect automatici o polling), protette da guardia anti-doppio-click.
  */
@@ -119,9 +119,12 @@ const DEVICE_ID_KEY = "casalavoro_fallback_device_id_v1";
 const ACCESS_CACHE_KEY = "casalavoro_neon_access_cache_v1";
 const SYNC_META_KEY = "casalavoro_sync_meta_v1";
 const LOCAL_SESSION_KEY = "casalavoro_local_auth_session_v1";
-const PREVIEW_MODE_KEY = "casalavoro_preview_test_mode_v1";
+const LOCAL_VERIFIER_KEY = "casalavoro_local_pwd_verifier_v1";
 
 export const ACCESS_SYNC_EVENT = "casalavoro-access-sync-updated";
+
+// Token di sessione tenuto esclusivamente in memoria JavaScript (mai in localStorage/sessionStorage)
+let inMemorySessionToken: string | null = null;
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -184,7 +187,7 @@ function safeWriteJson(key: string, value: unknown): { ok: boolean; error?: stri
     return {
       ok: false,
       error: isQuota
-        ? "Spazio locale esaurito: esporta subito un backup .json."
+        ? "Spazio locale esaurito: esporta subito un backup PDF."
         : "Impossibile salvare i dati in locale.",
     };
   }
@@ -752,12 +755,18 @@ async function callGestionaleApi<T>(
     }
   }
 
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "X-Requested-With": "XMLHttpRequest",
+  };
+  if (inMemorySessionToken) {
+    headers.Authorization = `Bearer ${inMemorySessionToken}`;
+  }
+
   const response = await fetch(url.toString(), {
     method,
-    headers: {
-      "Content-Type": "application/json",
-      "X-Requested-With": "XMLHttpRequest",
-    },
+    credentials: "same-origin",
+    headers,
     body: method === "POST" ? JSON.stringify(options.body || {}) : undefined,
   });
 
@@ -855,7 +864,7 @@ export async function verifyAccessAndTrialOnDemand(options?: {
       daysRemaining: Number(res.daysRemaining) || 0,
       expiresAt: res.trial?.expires_at ?? null,
       profilo: mappedProfilo ?? getLocalProfilo(),
-      message: res.reason || "Stato accesso verificato su Neon.",
+      message: res.reason || "Stato accesso verificato.",
     };
 
     safeWriteJson(ACCESS_CACHE_KEY, evaluation);
@@ -865,7 +874,7 @@ export async function verifyAccessAndTrialOnDemand(options?: {
     const msg =
       err instanceof Error
         ? err.message
-        : "Impossibile verificare lo stato cloud su Neon.";
+        : "Impossibile verificare lo stato del cloud al momento.";
     return {
       ...cached,
       ok: false,
@@ -938,7 +947,7 @@ export async function syncToCloud(options: SyncRequestOptions): Promise<SyncActi
   if (isOfflineBrowser()) {
     const meta = updateSyncStatusMeta({
       lastCloudOutcome: "offline",
-      lastCloudMessage: "Sei offline: i dati restano salvati in locale ed esportabili in PDF.",
+      lastCloudMessage: "Sei offline: i dati restano salvati sul dispositivo e puoi scaricare un backup.",
     });
     return { ok: false, message: meta.lastCloudMessage, meta };
   }
@@ -953,6 +962,28 @@ export async function syncToCloud(options: SyncRequestOptions): Promise<SyncActi
     const settings = getLocalImpostazioni();
     const localPreventivi = getLocalPreventivi();
     const localInterventi = getLocalInterventi();
+
+    const localProfilo = getLocalProfilo();
+    if (localProfilo && isUuid(localProfilo.id) && localProfilo.email) {
+      await callGestionaleApi("POST", {
+        body: {
+          resource: "profili",
+          userId: cleanUserId,
+          deviceId,
+          profiloId: localProfilo.id,
+          payload: {
+            email: localProfilo.email,
+            nome_completo: localProfilo.nomeCompleto || null,
+            ragione_sociale: localProfilo.ragioneSociale || null,
+            partita_iva: localProfilo.partitaIva || null,
+            telefono: localProfilo.telefono || null,
+            comune: localProfilo.comune || null,
+            provincia: localProfilo.provincia || null,
+            ruolo: localProfilo.ruolo || "azienda",
+          },
+        },
+      });
+    }
 
     await callGestionaleApi("POST", {
       body: {
@@ -1041,7 +1072,7 @@ export async function syncToCloud(options: SyncRequestOptions): Promise<SyncActi
     }
     if (updatedInterventi.length > 0) saveLocalInterventi(updatedInterventi);
 
-    const msg = `Sincronizzati ${localPreventivi.length} preventivi e ${localInterventi.length} interventi su Neon.`;
+    const msg = `Sincronizzati ${localPreventivi.length} preventivi e ${localInterventi.length} interventi sul cloud.`;
     const meta = updateSyncStatusMeta({
       lastCloudSyncAt: nowIso(),
       lastCloudOutcome: "success",
@@ -1103,7 +1134,7 @@ export async function pullFromCloud(options: SyncRequestOptions): Promise<SyncAc
   if (isOfflineBrowser()) {
     const meta = updateSyncStatusMeta({
       lastCloudOutcome: "offline",
-      lastCloudMessage: "Sei offline: impossibile contattare Neon.",
+      lastCloudMessage: "Sei offline: impossibile raggiungere il cloud al momento.",
     });
     return { ok: false, message: meta.lastCloudMessage, meta };
   }
@@ -1226,7 +1257,7 @@ export async function pullFromCloud(options: SyncRequestOptions): Promise<SyncAc
     }
 
     const pulledCount = (prevRes.items?.length || 0) + (intervRes.items?.length || 0);
-    const msg = `Recuperati ${prevRes.items?.length || 0} preventivi e ${intervRes.items?.length || 0} interventi dal cloud Neon.`;
+    const msg = `Caricati ${prevRes.items?.length || 0} preventivi e ${intervRes.items?.length || 0} interventi dal cloud.`;
     const meta = updateSyncStatusMeta({
       lastCloudSyncAt: nowIso(),
       lastCloudOutcome: "success",
@@ -1249,7 +1280,7 @@ export async function pullFromCloud(options: SyncRequestOptions): Promise<SyncAc
       });
       return { ok: false, blocked: true, accessState: blockedState, message: err.message, meta };
     }
-    const msg = err instanceof Error ? err.message : "Errore durante il recupero da Neon.";
+    const msg = err instanceof Error ? err.message : "Errore durante il caricamento dal cloud.";
     const meta = updateSyncStatusMeta({
       lastCloudOutcome: "error",
       lastCloudMessage: msg,
@@ -1293,8 +1324,8 @@ export function setLocalAuthSession(active: boolean): void {
     if (active) {
       localStorage.setItem(LOCAL_SESSION_KEY, "1");
     } else {
+      inMemorySessionToken = null;
       localStorage.removeItem(LOCAL_SESSION_KEY);
-      localStorage.removeItem(PREVIEW_MODE_KEY);
     }
     emitAccessSyncUpdate();
   } catch {
@@ -1302,24 +1333,205 @@ export function setLocalAuthSession(active: boolean): void {
   }
 }
 
+async function createOfflinePasswordVerifier(email: string, password: string): Promise<string> {
+  if (typeof crypto === "undefined" || !crypto.subtle) return "";
+  const saltBytes = crypto.getRandomValues(new Uint8Array(16));
+  const saltHex = Array.from(saltBytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  const digest = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(`${saltHex}:${email.toLowerCase()}:${password}`)
+  );
+  const hashHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${saltHex}:${hashHex}`;
+}
+
+async function verifyOfflinePassword(email: string, password: string): Promise<boolean> {
+  if (typeof window === "undefined" || typeof crypto === "undefined" || !crypto.subtle) return false;
+  try {
+    const raw = localStorage.getItem(LOCAL_VERIFIER_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { email?: string; verifier?: string };
+    if (!parsed.email || !parsed.verifier || parsed.email !== email.toLowerCase()) return false;
+    const [saltHex, expectedHex] = parsed.verifier.split(":");
+    if (!saltHex || !expectedHex) return false;
+    const digest = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(`${saltHex}:${email.toLowerCase()}:${password}`)
+    );
+    const actualHex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    return actualHex === expectedHex;
+  } catch {
+    return false;
+  }
+}
+
+async function persistOfflineVerifier(email: string, password: string): Promise<void> {
+  if (typeof window === "undefined" || !password) return;
+  try {
+    const verifier = await createOfflinePasswordVerifier(email, password);
+    if (verifier) {
+      localStorage.setItem(
+        LOCAL_VERIFIER_KEY,
+        JSON.stringify({ email: email.toLowerCase(), verifier })
+      );
+    }
+  } catch {
+    // Ignora eventuali errori storage
+  }
+}
+
 /**
- * Salva il profilo in locale (Local-First) e, se online e richiesto dall'azione utente,
- * registra o verifica il profilo su Neon tramite /api/gestionale (zero Supabase, zero polling).
+ * Registrazione e accesso con verifica credenziali su `/api/gestionale` (Neon)
+ * e supporto Local-First solo in caso di reale assenza di rete.
  */
 export async function registerOrAccessLocalFirstOnDemand(options: {
   mode: "register" | "login";
   email: string;
+  password: string;
   companyName?: string;
   formattedPhone?: string;
-}): Promise<{ ok: boolean; profilo: LocalProfilo; syncedToNeon: boolean; message: string }> {
+}): Promise<{ ok: boolean; profilo: LocalProfilo | null; syncedToNeon: boolean; message: string }> {
   const cleanEmail = options.email.trim().toLowerCase();
+  const rawPassword = options.password || "";
   const existing = getLocalProfilo();
+  const deviceId = getOrCreateDeviceId();
+
+  if (!isOfflineBrowser()) {
+    try {
+      const candidateId =
+        existing && isUuid(existing.id) && existing.email.toLowerCase() === cleanEmail
+          ? existing.id
+          : createValidUuid();
+      const cleanCompany = (
+        options.companyName ||
+        existing?.ragioneSociale ||
+        existing?.nomeCompleto ||
+        ""
+      ).trim();
+      const cleanPhone = (options.formattedPhone || existing?.telefono || "").trim();
+
+      const res = await callGestionaleApi<{
+        item?: Record<string, unknown> | null;
+        sessionToken?: string | null;
+        access?: {
+          accessState?: AccessState;
+          canUseCloud?: boolean;
+          canUseAdvanced?: boolean;
+          daysRemaining?: number;
+          trial?: { expires_at?: string } | null;
+          reason?: string;
+        };
+      }>("POST", {
+        body: {
+          resource: "auth",
+          userId: candidateId,
+          deviceId,
+          profiloId: candidateId,
+          payload: {
+            action: options.mode,
+            email: cleanEmail,
+            password: rawPassword,
+            nome_completo: cleanCompany || cleanEmail.split("@")[0],
+            ragione_sociale: cleanCompany || null,
+            telefono: cleanPhone || null,
+            ruolo: "azienda",
+          },
+        },
+      });
+
+      if (res.sessionToken) {
+        inMemorySessionToken = res.sessionToken;
+      }
+
+      const serverProfilo = mapServerProfilo(res.item) ?? {
+        ...(existing || {}),
+        id: candidateId,
+        email: cleanEmail,
+        nomeCompleto: cleanCompany || cleanEmail.split("@")[0],
+        ragioneSociale: cleanCompany || null,
+        telefono: cleanPhone || null,
+        ruolo: "azienda",
+      };
+
+      saveLocalProfilo(serverProfilo);
+      await persistOfflineVerifier(cleanEmail, rawPassword);
+      setLocalAuthSession(true);
+
+      if (res.access?.accessState) {
+        safeWriteJson(ACCESS_CACHE_KEY, {
+          ok: true,
+          source: "neon",
+          deviceId,
+          accessState: res.access.accessState,
+          canUseCloud: Boolean(res.access.canUseCloud),
+          canUseAdvanced: Boolean(res.access.canUseAdvanced),
+          daysRemaining: Number(res.access.daysRemaining) || 0,
+          expiresAt: res.access.trial?.expires_at ?? null,
+          profilo: serverProfilo,
+          message: res.access.reason || "Accesso verificato.",
+        });
+        emitAccessSyncUpdate();
+      }
+
+      return {
+        ok: true,
+        profilo: serverProfilo,
+        syncedToNeon: true,
+        message:
+          options.mode === "register"
+            ? "Account creato e collegato al cloud."
+            : "Accesso effettuato con successo.",
+      };
+    } catch (err) {
+      if (
+        err instanceof GestionaleApiError &&
+        (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 409)
+      ) {
+        return {
+          ok: false,
+          profilo: null,
+          syncedToNeon: false,
+          message: err.message,
+        };
+      }
+      // Se /api/gestionale non è raggiungibile (rete assente o server non attivo), prosegue sotto in Local-First
+    }
+  }
+
+  // Fallback Local-First offline / server non raggiungibile
+  if (options.mode === "login") {
+    const matchesLocal =
+      existing &&
+      existing.email.toLowerCase() === cleanEmail &&
+      (await verifyOfflinePassword(cleanEmail, rawPassword));
+    if (!matchesLocal) {
+      return {
+        ok: false,
+        profilo: null,
+        syncedToNeon: false,
+        message:
+          "Impossibile verificare le credenziali offline su questo dispositivo. Controlla email e password o connettiti a Internet.",
+      };
+    }
+    setLocalAuthSession(true);
+    return {
+      ok: true,
+      profilo: existing,
+      syncedToNeon: false,
+      message: "Accesso effettuato in modalità offline sul dispositivo.",
+    };
+  }
+
   const reuseId =
     existing && isUuid(existing.id) && existing.email.toLowerCase() === cleanEmail
       ? existing.id
       : createValidUuid();
-
-  const cleanCompany = (options.companyName || existing?.ragioneSociale || existing?.nomeCompleto || "").trim();
+  const cleanCompany = (
+    options.companyName ||
+    existing?.ragioneSociale ||
+    existing?.nomeCompleto ||
+    ""
+  ).trim();
   const cleanPhone = (options.formattedPhone || existing?.telefono || "").trim();
 
   const profilo: LocalProfilo = {
@@ -1333,215 +1545,18 @@ export async function registerOrAccessLocalFirstOnDemand(options: {
   };
 
   saveLocalProfilo(profilo);
-  if (typeof window !== "undefined") {
-    try {
-      localStorage.removeItem(PREVIEW_MODE_KEY);
-    } catch {
-      // Ignora errori storage
-    }
-  }
+  await persistOfflineVerifier(cleanEmail, rawPassword);
   setLocalAuthSession(true);
 
-  if (isOfflineBrowser()) {
-    return {
-      ok: true,
-      profilo,
-      syncedToNeon: false,
-      message: "Accesso salvato in locale (modalità offline attiva).",
-    };
-  }
-
-  const deviceId = getOrCreateDeviceId();
-  try {
-    if (options.mode === "register") {
-      const res = await callGestionaleApi<{
-        item?: Record<string, unknown> | null;
-        access?: {
-          accessState?: AccessState;
-          canUseCloud?: boolean;
-          canUseAdvanced?: boolean;
-          daysRemaining?: number;
-          trial?: { expires_at?: string } | null;
-          reason?: string;
-        };
-      }>("POST", {
-        body: {
-          resource: "profili",
-          userId: profilo.id,
-          deviceId,
-          profiloId: profilo.id,
-          payload: {
-            email: profilo.email,
-            nome_completo: profilo.nomeCompleto || null,
-            ragione_sociale: profilo.ragioneSociale || null,
-            telefono: profilo.telefono || null,
-            ruolo: "azienda",
-          },
-        },
-      });
-
-      const serverProfilo = mapServerProfilo(res.item);
-      if (serverProfilo) {
-        saveLocalProfilo(serverProfilo);
-      }
-      if (res.access?.accessState) {
-        safeWriteJson(ACCESS_CACHE_KEY, {
-          ok: true,
-          source: "neon",
-          deviceId,
-          accessState: res.access.accessState,
-          canUseCloud: Boolean(res.access.canUseCloud),
-          canUseAdvanced: Boolean(res.access.canUseAdvanced),
-          daysRemaining: Number(res.access.daysRemaining) || 0,
-          expiresAt: res.access.trial?.expires_at ?? null,
-          profilo: serverProfilo ?? profilo,
-          message: res.access.reason || "Profilo registrato su Neon.",
-        });
-        emitAccessSyncUpdate();
-      }
-      return {
-        ok: true,
-        profilo: serverProfilo ?? profilo,
-        syncedToNeon: true,
-        message: "Account registrato e collegato al cloud Neon.",
-      };
-    }
-
-    const accessEval = await verifyAccessAndTrialOnDemand({
-      userId: profilo.id,
-      profiloId: profilo.id,
-    });
-    return {
-      ok: true,
-      profilo: accessEval.profilo ?? profilo,
-      syncedToNeon: accessEval.source === "neon",
-      message: accessEval.message,
-    };
-  } catch {
-    // Strategia Local-First: non blocca mai l'accesso se /api/gestionale non è raggiungibile
-    return {
-      ok: true,
-      profilo,
-      syncedToNeon: false,
-      message: "Accesso attivato in modalità Local-First.",
-    };
-  }
-}
-
-/**
- * Indica se la sessione corrente è stata avviata in modalità profilo di prova / anteprima.
- */
-export function isPreviewTestMode(): boolean {
-  if (typeof window === "undefined") return false;
-  try {
-    return localStorage.getItem(PREVIEW_MODE_KEY) === "1";
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Attiva in un clic la modalità anteprima/test con profilo locale pronto,
- * senza chiamate automatiche né dipendenze Supabase, preservando i dati locali esistenti.
- */
-export function enterPreviewTestProfile(): {
-  profilo: LocalProfilo;
-  evaluation: AccessEvaluation;
-} {
-  const existing = getLocalProfilo();
-  const deviceId = getOrCreateDeviceId();
-
-  const profilo: LocalProfilo =
-    existing && existing.email
-      ? {
-          ...existing,
-          id: isUuid(existing.id) ? existing.id : createValidUuid(),
-          nomeCompleto: existing.nomeCompleto || "Impresa Demo CasaLavoroPRO",
-          ragioneSociale: existing.ragioneSociale || existing.nomeCompleto || "Impresa Demo CasaLavoroPRO",
-          telefono: existing.telefono || "+39 348 1234567",
-          ruolo: existing.ruolo || "azienda",
-        }
-      : {
-          id: createValidUuid(),
-          email: "anteprima@casalavoropro.it",
-          nomeCompleto: "Mario Rossi Termoidraulica (Demo)",
-          ragioneSociale: "Mario Rossi Termoidraulica",
-          telefono: "+39 348 1234567",
-          comune: "Milano",
-          provincia: "MI",
-          ruolo: "azienda",
-          pianoStato: "trial",
-        };
-
-  saveLocalProfilo(profilo);
-
-  // Popola interventi demo solo se l'archivio locale è vuoto, per ispezionare subito tutte le sezioni e il backup .json
-  if (getLocalInterventi().length === 0) {
-    saveLocalInterventi([
-      {
-        id: createValidUuid(),
-        titolo: "Sostituzione caldaia a condensazione + valvole termostatiche",
-        luogo: "Via Roma 14, Milano",
-        dataIntervento: nowIso(),
-        stato: "pianificato",
-        note: "Intervento di anteprima locale modificabile ed esportabile in .json.",
-        fotoUrls: [],
-        updatedAt: nowIso(),
-      },
-    ]);
-  }
-
-  if (typeof window !== "undefined") {
-    try {
-      localStorage.setItem(PREVIEW_MODE_KEY, "1");
-    } catch {
-      // Ignora errori storage
-    }
-  }
-
-  setLocalAuthSession(true);
-  const evaluation = setSimulatedAccessState("trial_active");
-  return { profilo, evaluation };
-}
-
-/**
- * Consente di simulare localmente i 4 stati del gate (`trial_active`, `needs_registration`,
- * `needs_subscription`, `active`) a scopo anteprima/test senza eseguire fetch automatici.
- */
-export function setSimulatedAccessState(nextState: AccessState): AccessEvaluation {
-  const deviceId = getOrCreateDeviceId();
-  const profilo = getLocalProfilo();
-  const isAllowed = nextState === "trial_active" || nextState === "active";
-  const expiresAt =
-    nextState === "trial_active"
-      ? new Date(Date.now() + 30 * 86_400_000).toISOString()
-      : nextState === "needs_registration" || nextState === "needs_subscription"
-        ? new Date(Date.now() - 86_400_000).toISOString()
-        : null;
-
-  const messageMap: Record<AccessState, string> = {
-    trial_active: "Simulazione attiva: periodo di prova attivo (30 giorni rimanenti).",
-    needs_registration: "Simulazione attiva: prova terminata, richiesta registrazione su CasaLavoroPRO.",
-    needs_subscription: "Simulazione attiva: richiesta attivazione piano completo (Sito + Gestionale).",
-    active: "Simulazione attiva: abbonamento CasaLavoroPRO completo attivo.",
-  };
-
-  const evaluation: AccessEvaluation = {
+  return {
     ok: true,
-    source: "local_cache",
-    deviceId,
-    accessState: nextState,
-    canUseCloud: isAllowed,
-    canUseAdvanced: isAllowed,
-    daysRemaining: nextState === "trial_active" ? 30 : 0,
-    expiresAt,
     profilo,
-    message: messageMap[nextState],
+    syncedToNeon: false,
+    message: isOfflineBrowser()
+      ? "Account salvato in locale (modalità offline attiva)."
+      : "Account attivato in modalità locale sul dispositivo.",
   };
-
-  safeWriteJson(ACCESS_CACHE_KEY, evaluation);
-  emitAccessSyncUpdate();
-  return evaluation;
 }
+
 
 

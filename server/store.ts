@@ -406,7 +406,7 @@ export function notify(userId: string, titolo: string, messaggio: string, link =
 }
 
 export function notifyAdmins(_titolo: string, _messaggio: string, _link = "") {
-  // no-op: sezione admin rimossa, gestione tramite Supabase
+  // no-op: sezione admin disabilitata
 }
 
 export function createAuthTokens(userId: string, email: string) {

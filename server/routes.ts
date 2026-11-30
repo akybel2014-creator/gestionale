@@ -37,17 +37,12 @@ import {
   type LeadDoc,
 } from "./store.ts";
 import { analyzeBollettaFiles, analyzeMacchinarioImage } from "./gemini.ts";
+import { handleGestionaleRequest } from "./gestionaleHandler.ts";
 
 export const apiRouter = express.Router();
 
-apiRouter.get("/config/supabase", (_req, res) => {
-  const url = process.env.VITE_SUPABASE_URL || process.env.SUPABASE_URL || "https://jlrtbcqdqlajcyjjlnhk.supabase.co";
-  const anonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY || "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImpscnRiY3FkcWxhamN5ampsbmhrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTQ0NTAzNDYsImV4cCI6MjExMDAyNjM0Nn0.bPrG8NrlW9jbwed6HOWTUBkturWgXgzMiF4v_iub2Gg";
-  res.json({
-    configured: Boolean(url && anonKey),
-    url,
-    anonKey,
-  });
+apiRouter.all("/gestionale", (req, res, next) => {
+  void handleGestionaleRequest(req, res).catch(next);
 });
 
 const upload = multer({

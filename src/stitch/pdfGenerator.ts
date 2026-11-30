@@ -1,4 +1,8 @@
 import {
+  getLocalImpostazioni,
+  getLocalProfilo,
+} from "@/services/gestionaleAccessAndSync";
+import {
   buildSmsMessage,
   buildSmsUrl,
   buildWhatsAppMessage,
@@ -49,6 +53,27 @@ export function buildPdfFilename(clientName: string): string {
 export function generateQuotePdfBlob(chat: PocketChat): Blob {
   const totals = calculateTotals(chat.amount, chat.vatOptionId, chat.bonusOptionId);
   const dateStr = new Date().toLocaleDateString("it-IT");
+  const profilo = getLocalProfilo();
+  const impostazioni = getLocalImpostazioni();
+
+  const headerCompanyName = (
+    profilo?.ragioneSociale ||
+    profilo?.nomeCompleto ||
+    "CasaLavoroPRO"
+  ).trim();
+  const prefisso = (impostazioni.prefissoPreventivo || "PRV").trim().toUpperCase();
+  const quoteCode = chat.numeroPreventivo || `${prefisso}-${new Date().getFullYear()}`;
+
+  const companyMetaParts: string[] = [];
+  if (profilo?.partitaIva) companyMetaParts.push(`P.IVA ${profilo.partitaIva}`);
+  if (profilo?.telefono) companyMetaParts.push(`Tel ${profilo.telefono}`);
+  if (profilo?.comune) {
+    companyMetaParts.push(
+      profilo.provincia ? `${profilo.comune} (${profilo.provincia})` : profilo.comune
+    );
+  }
+  if (profilo?.email) companyMetaParts.push(profilo.email);
+  const companyMetaLine = companyMetaParts.join("  -  ");
 
   const ops: string[] = [];
   const addText = (x: number, y: number, font: "F1" | "F2", size: number, text: string) => {
@@ -61,19 +86,26 @@ export function generateQuotePdfBlob(chat: PocketChat): Blob {
   // Header band
   ops.push("0.12 0.16 0.22 rg 40 735 515 65 re f");
   ops.push("1 1 1 rg");
-  addText(58, 774, "F2", 20, "CasaLavoroPRO");
-  addText(58, 752, "F1", 10, `PREVENTIVO  -  Data: ${dateStr}`);
+  addText(58, 774, "F2", 18, headerCompanyName);
+  addText(58, 752, "F1", 10, `PREVENTIVO ${quoteCode}  -  Data: ${dateStr}`);
+
+  let headerOffset = 0;
+  if (companyMetaLine) {
+    ops.push("0.35 0.40 0.48 rg");
+    addText(48, 718, "F1", 8.5, companyMetaLine.slice(0, 95));
+    headerOffset = 14;
+  }
 
   // Client section
   ops.push("0.10 0.12 0.15 rg");
-  addText(48, 700, "F2", 12, "CLIENTE");
-  addText(48, 682, "F1", 11, `${chat.clientName} (${chat.clientPhone})`);
-  addLine(48, 666, 547, 666);
+  addText(48, 700 - headerOffset, "F2", 12, "CLIENTE");
+  addText(48, 682 - headerOffset, "F1", 11, `${chat.clientName} (${chat.clientPhone})`);
+  addLine(48, 666 - headerOffset, 547, 666 - headerOffset);
 
   // Description section
-  addText(48, 642, "F2", 12, "DESCRIZIONE LAVORO");
+  addText(48, 642 - headerOffset, "F2", 12, "DESCRIZIONE LAVORO");
   const descLines = wrapText(chat.description || "Intervento artigianale", 76);
-  let cursorY = 622;
+  let cursorY = 622 - headerOffset;
   for (const line of descLines.slice(0, 8)) {
     addText(48, cursorY, "F1", 11, line);
     cursorY -= 17;
@@ -127,8 +159,17 @@ export function generateQuotePdfBlob(chat: PocketChat): Blob {
   }
 
   // Footer
+  const footerText = (
+    impostazioni.noteFooter ||
+    `${headerCompanyName} - Preventivo valido 30 giorni salvo diversa indicazione.`
+  ).trim();
+  const footerLines = wrapText(footerText, 88);
   ops.push("0.40 0.45 0.52 rg");
-  addText(48, 60, "F1", 9, "Documento generato con CasaLavoroPRO - Valido 30 giorni.");
+  let footerY = 66;
+  for (const fLine of footerLines.slice(0, 2)) {
+    addText(48, footerY, "F1", 9, fLine);
+    footerY -= 12;
+  }
 
   const contentStream = ops.join("\n");
 

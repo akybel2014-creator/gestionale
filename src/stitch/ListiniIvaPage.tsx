@@ -1,30 +1,33 @@
 import React, { useState } from "react";
 import { Link } from "react-router-dom";
 import {
+  Building2,
   Cloud,
   CloudDownload,
   CloudUpload,
   Download,
+  FileText,
   RefreshCw,
   ShieldCheck,
   UserCheck,
 } from "lucide-react";
-import PaywallRegistrationGate from "@/components/PaywallRegistrationGate";
 import {
-  exportLocalBackupPdf,
+  exportLocalBackupJson,
   getCachedAccessEvaluation,
+  getLocalImpostazioni,
   getLocalInterventi,
   getLocalPreventivi,
   getLocalProfilo,
   getSyncStatusMeta,
-  isPreviewTestMode,
   pullFromCloud,
+  saveLocalImpostazioni,
+  saveLocalProfilo,
   setLocalAuthSession,
-  setSimulatedAccessState,
   syncToCloud,
   verifyAccessAndTrialOnDemand,
   type AccessEvaluation,
   type AccessState,
+  type LocalProfilo,
   type SyncStatusMeta,
 } from "@/services/gestionaleAccessAndSync";
 import StitchShell from "./StitchShell";
@@ -40,17 +43,6 @@ import {
   type VatOptionId,
 } from "./pocketStore";
 
-const STATI_ACCESSO: Array<{
-  id: AccessState;
-  label: string;
-  hint: string;
-}> = [
-  { id: "trial_active", label: "Prova attiva", hint: "30 giorni disponibili" },
-  { id: "needs_registration", label: "Registrazione richiesta", hint: "Prova scaduta senza account" },
-  { id: "needs_subscription", label: "Abbonamento richiesto", hint: "Account registrato senza piano" },
-  { id: "active", label: "Abbonamento attivo", hint: "Accesso completo sbloccato" },
-];
-
 const ETICHETTE_STATO: Record<AccessState, string> = {
   trial_active: "Prova attiva",
   needs_registration: "Registrazione richiesta",
@@ -58,23 +50,58 @@ const ETICHETTE_STATO: Record<AccessState, string> = {
   active: "Abbonamento attivo",
 };
 
+function ensureProfileUuid(existingId?: string | null): string {
+  if (
+    existingId &&
+    /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
+      existingId.trim()
+    )
+  ) {
+    return existingId.trim();
+  }
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
 export default function ListiniIvaPage() {
-  const { trial, requireActiveTrial, openPaywall } = useTrialSession();
+  const { trial, isSubscribed, requireActiveTrial, openPaywall } = useTrialSession();
   const isReadOnly = trial.isExpired;
   const initial = getPocketSettings();
+  const initialImp = getLocalImpostazioni();
+  const initialProfilo = getLocalProfilo();
 
   const [hourlyRate, setHourlyRate] = useState<string>(String(initial.hourlyRate));
   const [defaultVatId, setDefaultVatId] = useState<VatOptionId>(initial.defaultVatId);
   const [defaultBonusId, setDefaultBonusId] = useState<BonusOptionId>(initial.defaultBonusId);
+  const [prefissoPreventivo, setPrefissoPreventivo] = useState<string>(
+    initialImp.prefissoPreventivo || "PRV"
+  );
+  const [noteFooter, setNoteFooter] = useState<string>(initialImp.noteFooter || "");
+
+  // Dati impresa modificabili per intestazione PDF e sincronizzazione profilo
+  const [ragioneSociale, setRagioneSociale] = useState<string>(
+    initialProfilo?.ragioneSociale || initialProfilo?.nomeCompleto || ""
+  );
+  const [partitaIva, setPartitaIva] = useState<string>(initialProfilo?.partitaIva || "");
+  const [telefono, setTelefono] = useState<string>(initialProfilo?.telefono || "");
+  const [emailAzienda, setEmailAzienda] = useState<string>(initialProfilo?.email || "");
+  const [comune, setComune] = useState<string>(initialProfilo?.comune || "");
+  const [provincia, setProvincia] = useState<string>(initialProfilo?.provincia || "");
+
   const [savedNotice, setSavedNotice] = useState(false);
 
-  // Stato locale account, sincronizzazione su richiesta e simulazione (nessun ciclo automatico)
+  // Stato locale account e sincronizzazione su richiesta (nessun ciclo automatico)
   const [accessEval, setAccessEval] = useState<AccessEvaluation>(() =>
     getCachedAccessEvaluation()
   );
   const [syncMeta, setSyncMeta] = useState<SyncStatusMeta>(() => getSyncStatusMeta());
   const [profilo, setProfilo] = useState(() => getLocalProfilo());
-  const [previewMode, setPreviewMode] = useState(() => isPreviewTestMode());
   const [cloudBusy, setCloudBusy] = useState<null | "verify" | "push" | "pull">(null);
   const [actionNotice, setActionNotice] = useState<{
     tone: "ok" | "warn";
@@ -94,8 +121,16 @@ export default function ListiniIvaPage() {
   const refreshLocalSnapshot = () => {
     setAccessEval(getCachedAccessEvaluation());
     setSyncMeta(getSyncStatusMeta());
-    setProfilo(getLocalProfilo());
-    setPreviewMode(isPreviewTestMode());
+    const nextProfilo = getLocalProfilo();
+    setProfilo(nextProfilo);
+    if (nextProfilo) {
+      setRagioneSociale(nextProfilo.ragioneSociale || nextProfilo.nomeCompleto || "");
+      setPartitaIva(nextProfilo.partitaIva || "");
+      setTelefono(nextProfilo.telefono || "");
+      setEmailAzienda(nextProfilo.email || "");
+      setComune(nextProfilo.comune || "");
+      setProvincia(nextProfilo.provincia || "");
+    }
   };
 
   const adjustRate = (delta: number) => {
@@ -104,17 +139,75 @@ export default function ListiniIvaPage() {
     setHourlyRate(String(next));
   };
 
+  const persistBusinessProfileLocally = (): LocalProfilo | null => {
+    const cleanEmail = emailAzienda.trim().toLowerCase() || profilo?.email || "";
+    const cleanCompany = ragioneSociale.trim();
+    if (!cleanEmail && !cleanCompany && !profilo) {
+      return null;
+    }
+    const nextProfilo: LocalProfilo = {
+      ...(profilo || {}),
+      id: ensureProfileUuid(profilo?.id),
+      email: cleanEmail,
+      nomeCompleto: cleanCompany || profilo?.nomeCompleto || null,
+      ragioneSociale: cleanCompany || null,
+      partitaIva: partitaIva.trim() || null,
+      telefono: telefono.trim() || null,
+      comune: comune.trim() || null,
+      provincia: provincia.trim().toUpperCase().slice(0, 4) || null,
+      ruolo: profilo?.ruolo || "azienda",
+    };
+    saveLocalProfilo(nextProfilo);
+    setProfilo(nextProfilo);
+    return nextProfilo;
+  };
+
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
     if (!requireActiveTrial()) return;
+
     const saved = savePocketSettings({
       hourlyRate: safeRate,
       defaultVatId,
       defaultBonusId,
     });
+    const cleanPrefix = (prefissoPreventivo || "PRV").trim().toUpperCase().slice(0, 12) || "PRV";
+    const cleanFooter = noteFooter.trim();
+
+    const currentImp = getLocalImpostazioni();
+    saveLocalImpostazioni({
+      ...currentImp,
+      hourlyRate: saved.hourlyRate,
+      defaultVatId: saved.defaultVatId,
+      defaultBonusId: saved.defaultBonusId,
+      prefissoPreventivo: cleanPrefix,
+      noteFooter: cleanFooter || undefined,
+    });
+
+    persistBusinessProfileLocally();
+
     setHourlyRate(String(saved.hourlyRate));
+    setPrefissoPreventivo(cleanPrefix);
+    setNoteFooter(cleanFooter);
     setSavedNotice(true);
     setTimeout(() => setSavedNotice(false), 3000);
+  };
+
+  const handleSaveCompanyProfile = () => {
+    if (!requireActiveTrial()) return;
+    const savedProfilo = persistBusinessProfileLocally();
+    if (!savedProfilo) {
+      setActionNotice({
+        tone: "warn",
+        text: "Inserisci almeno il nome ditta o l'email prima di salvare.",
+      });
+      return;
+    }
+    refreshLocalSnapshot();
+    setActionNotice({
+      tone: "ok",
+      text: "Dati impresa salvati sul dispositivo e pronti per l'intestazione PDF.",
+    });
   };
 
   // Verifica stato prova e profilo su /api/gestionale solo su clic
@@ -142,9 +235,10 @@ export default function ListiniIvaPage() {
     setCloudBusy("push");
     setActionNotice(null);
     try {
+      const updatedProfilo = persistBusinessProfileLocally() || profilo;
       const res = await syncToCloud({
-        userId: profilo?.id || "",
-        profiloId: profilo?.id ?? null,
+        userId: updatedProfilo?.id || "",
+        profiloId: updatedProfilo?.id ?? null,
       });
       refreshLocalSnapshot();
       setActionNotice({
@@ -167,9 +261,12 @@ export default function ListiniIvaPage() {
       });
       refreshLocalSnapshot();
       const updatedSettings = getPocketSettings();
+      const updatedImp = getLocalImpostazioni();
       setHourlyRate(String(updatedSettings.hourlyRate));
       setDefaultVatId(updatedSettings.defaultVatId);
       setDefaultBonusId(updatedSettings.defaultBonusId);
+      setPrefissoPreventivo(updatedImp.prefissoPreventivo || "PRV");
+      setNoteFooter(updatedImp.noteFooter || "");
       setActionNotice({
         tone: res.ok ? "ok" : "warn",
         text: res.message,
@@ -180,31 +277,23 @@ export default function ListiniIvaPage() {
   };
 
   const handleExportBackup = () => {
-    const filename = exportLocalBackupPdf();
+    const filename = exportLocalBackupJson();
     setActionNotice({
       tone: "ok",
-      text: `Backup PDF esportato: ${filename}`,
+      text: `File di backup scaricato: ${filename}`,
     });
   };
 
-  // Simula gli stati di blocco/accesso senza bloccare la navigazione
-  const handleSimulateState = (nextState: AccessState) => {
-    const nextEval = setSimulatedAccessState(nextState);
-    setAccessEval(nextEval);
-    setActionNotice({
-      tone: "ok",
-      text: nextEval.message,
-    });
-  };
-
-  const showGatePreview =
-    accessEval.accessState === "needs_registration" ||
-    accessEval.accessState === "needs_subscription";
+  const badgeStatusText = isSubscribed
+    ? "Abbonamento attivo"
+    : trial.isExpired
+      ? "Prova scaduta"
+      : `${ETICHETTE_STATO[accessEval.accessState]} · ${trial.daysRemaining} giorni rimasti`;
 
   return (
     <StitchShell title="Listini & IVA" activeTab="listini" showFourTabs>
       <div className="w-full max-w-xl lg:max-w-6xl mx-auto pb-8 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
-        {/* Colonna Sinistra: Tariffa Base e Impostazioni Fiscali */}
+        {/* Colonna Sinistra: Tariffa Base, Impostazioni Fiscali e Personalizzazione PDF */}
         <form onSubmit={handleSave} className="lg:col-span-6 flex flex-col gap-5">
           <section className="bg-surface-card rounded-2xl p-5 shadow-sm border border-border-slate/80 flex flex-col gap-5">
             <div>
@@ -314,6 +403,54 @@ export default function ListiniIvaPage() {
                 {selectedBonus.description}
               </p>
             </div>
+
+            {/* Personalizzazione Preventivi e PDF */}
+            <div className="pt-3 border-t border-border-slate/80 flex flex-col gap-4">
+              <div className="flex items-center gap-2">
+                <FileText className="w-4 h-4 text-secondary-container shrink-0" />
+                <h3 className="font-label-md text-label-md text-on-surface font-bold">
+                  Personalizzazione Preventivi &amp; PDF
+                </h3>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="quote-prefix-input"
+                  className="font-label-sm text-label-sm text-on-surface font-semibold"
+                >
+                  Prefisso numerazione preventivi
+                </label>
+                <input
+                  id="quote-prefix-input"
+                  type="text"
+                  maxLength={12}
+                  disabled={isReadOnly}
+                  value={prefissoPreventivo}
+                  onChange={(e) => setPrefissoPreventivo(e.target.value.toUpperCase())}
+                  placeholder="Es. PRV"
+                  className="w-full h-11 px-3.5 rounded-xl bg-surface-container-low border border-border-slate font-body-md text-body-md font-semibold text-on-surface placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-secondary-container/40 focus:border-secondary-container disabled:opacity-65"
+                />
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="pdf-footer-note-input"
+                  className="font-label-sm text-label-sm text-on-surface font-semibold"
+                >
+                  Nota a piè di pagina sul PDF (opzionale)
+                </label>
+                <textarea
+                  id="pdf-footer-note-input"
+                  rows={2}
+                  maxLength={180}
+                  disabled={isReadOnly}
+                  value={noteFooter}
+                  onChange={(e) => setNoteFooter(e.target.value)}
+                  placeholder="Es. Validità preventivo 30 giorni · Pagamento bonifico bancario a fine lavori."
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-surface-container-low border border-border-slate font-body-sm text-body-sm text-on-surface placeholder:text-text-muted focus:outline-none focus:ring-2 focus:ring-secondary-container/40 focus:border-secondary-container resize-none disabled:opacity-65"
+                />
+              </div>
+            </div>
           </section>
 
           {isReadOnly ? (
@@ -355,19 +492,17 @@ export default function ListiniIvaPage() {
           )}
         </form>
 
-        {/* Colonna Destra: Profilo, Backup .json, Sincronizzazione Neon su richiesta e Simulatore Stato */}
+        {/* Colonna Destra: Dati Impresa, Profilo, Sincronizzazione Cloud e Backup Locale Dati */}
         <section className="lg:col-span-6 flex flex-col gap-5">
           <div className="bg-surface-card rounded-2xl p-5 shadow-sm border border-border-slate/80 flex flex-col gap-4">
             <div className="flex items-start justify-between gap-3">
               <div>
                 <h2 className="font-headline-sm text-headline-sm text-on-surface font-bold flex items-center gap-2">
                   <UserCheck className="w-5 h-5 text-secondary-container shrink-0" />
-                  <span>Profilo, Sincronizzazione e Backup</span>
+                  <span>Profilo, Cloud e Backup</span>
                 </h2>
                 <p className="font-body-sm text-body-sm text-text-muted mt-0.5">
-                  {previewMode
-                    ? "Modalità profilo di prova attiva in locale."
-                    : "Dati salvati sul dispositivo con sincronizzazione cloud su richiesta."}
+                  I tuoi dati restano sempre al sicuro su questo dispositivo e sul tuo account cloud.
                 </p>
               </div>
               <button
@@ -379,122 +514,204 @@ export default function ListiniIvaPage() {
               </button>
             </div>
 
-            {/* Riepilogo profilo locale */}
-            <div className="rounded-xl bg-surface-container-low border border-border-slate p-3.5 flex flex-col gap-1.5">
+            {/* Riepilogo profilo e stato abbonamento / prova */}
+            <div className="rounded-xl bg-surface-container-low border border-border-slate p-3.5 flex flex-col gap-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="font-label-md text-label-md font-bold text-on-surface">
                   {profilo?.ragioneSociale || profilo?.nomeCompleto || "Profilo Locale"}
                 </span>
-                <span className="font-label-sm text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-primary-container text-on-primary">
-                  {ETICHETTE_STATO[accessEval.accessState]}
-                </span>
+                <div className="flex items-center gap-2">
+                  <span className="font-label-sm text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-primary-container text-on-primary">
+                    {badgeStatusText}
+                  </span>
+                  <button
+                    type="button"
+                    id="account-verify-status-btn"
+                    disabled={cloudBusy !== null}
+                    onClick={handleVerifyOnDemand}
+                    title="Aggiorna stato account"
+                    className="w-7 h-7 rounded-lg bg-surface-card hover:bg-surface-container border border-border-slate text-on-surface-variant hover:text-primary flex items-center justify-center disabled:opacity-60 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${cloudBusy === "verify" ? "animate-spin" : ""}`}
+                    />
+                  </button>
+                </div>
               </div>
               <p className="font-body-sm text-body-sm text-on-surface-variant">
                 {profilo?.email || "Nessuna email impostata"}
                 {profilo?.telefono ? ` · ${profilo.telefono}` : ""}
               </p>
-              <p className="font-body-sm text-[12px] text-text-muted">
-                Archivio locale: {localCounts.preventivi} preventivi, {localCounts.interventi}{" "}
-                interventi · {syncMeta.lastCloudMessage}
-              </p>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-body-sm text-[12px] text-text-muted">
+                  Archivio salvato: {localCounts.preventivi} preventivi, {localCounts.interventi}{" "}
+                  interventi · {syncMeta.lastCloudMessage}
+                </p>
+                {!isSubscribed && (
+                  <button
+                    type="button"
+                    onClick={openPaywall}
+                    className="font-label-sm text-[12px] font-bold text-secondary-container hover:underline cursor-pointer shrink-0"
+                  >
+                    Attiva Piano →
+                  </button>
+                )}
+              </div>
             </div>
 
-            {/* Azioni esplicite verso Neon /api/gestionale */}
-            <div className="flex flex-col gap-2">
-              <span className="font-label-sm text-label-sm font-semibold text-on-surface flex items-center gap-1.5">
-                <Cloud className="w-4 h-4 text-primary shrink-0" />
-                <span>Sincronizzazione Cloud Neon (solo su clic)</span>
-              </span>
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+            {/* Dati Impresa modificabili per intestazione PDF */}
+            <div className="flex flex-col gap-3 pt-2 border-t border-border-slate/80">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-label-sm text-label-sm font-bold text-on-surface flex items-center gap-1.5">
+                  <Building2 className="w-4 h-4 text-secondary-container shrink-0" />
+                  <span>Dati Impresa (usati nei PDF)</span>
+                </span>
+                {!isReadOnly && (
+                  <button
+                    type="button"
+                    id="save-company-profile-btn"
+                    onClick={handleSaveCompanyProfile}
+                    className="min-h-[32px] px-3 rounded-lg bg-surface-container-low hover:bg-surface-container border border-border-slate font-label-sm text-[12px] font-semibold text-on-surface cursor-pointer"
+                  >
+                    Salva dati impresa
+                  </button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div className="flex flex-col gap-1 sm:col-span-2">
+                  <label htmlFor="company-name-input" className="font-label-sm text-[12px] text-text-muted">
+                    Nome o Ragione Sociale
+                  </label>
+                  <input
+                    id="company-name-input"
+                    type="text"
+                    disabled={isReadOnly}
+                    value={ragioneSociale}
+                    onChange={(e) => setRagioneSociale(e.target.value)}
+                    placeholder="Es. Mario Rossi Termoidraulica"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-border-slate font-body-sm text-body-sm text-on-surface placeholder:text-text-muted focus:outline-none focus:border-secondary-container disabled:opacity-65"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="company-piva-input" className="font-label-sm text-[12px] text-text-muted">
+                    Partita IVA / C.F.
+                  </label>
+                  <input
+                    id="company-piva-input"
+                    type="text"
+                    disabled={isReadOnly}
+                    value={partitaIva}
+                    onChange={(e) => setPartitaIva(e.target.value.toUpperCase())}
+                    placeholder="IT01234567890"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-border-slate font-body-sm text-body-sm text-on-surface placeholder:text-text-muted focus:outline-none focus:border-secondary-container disabled:opacity-65"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="company-phone-input" className="font-label-sm text-[12px] text-text-muted">
+                    Telefono / WhatsApp
+                  </label>
+                  <input
+                    id="company-phone-input"
+                    type="tel"
+                    disabled={isReadOnly}
+                    value={telefono}
+                    onChange={(e) => setTelefono(e.target.value)}
+                    placeholder="+39 348 1234567"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-border-slate font-body-sm text-body-sm text-on-surface placeholder:text-text-muted focus:outline-none focus:border-secondary-container disabled:opacity-65"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="company-city-input" className="font-label-sm text-[12px] text-text-muted">
+                    Comune
+                  </label>
+                  <input
+                    id="company-city-input"
+                    type="text"
+                    disabled={isReadOnly}
+                    value={comune}
+                    onChange={(e) => setComune(e.target.value)}
+                    placeholder="Es. Milano"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-border-slate font-body-sm text-body-sm text-on-surface placeholder:text-text-muted focus:outline-none focus:border-secondary-container disabled:opacity-65"
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label htmlFor="company-prov-input" className="font-label-sm text-[12px] text-text-muted">
+                    Provincia
+                  </label>
+                  <input
+                    id="company-prov-input"
+                    type="text"
+                    maxLength={4}
+                    disabled={isReadOnly}
+                    value={provincia}
+                    onChange={(e) => setProvincia(e.target.value.toUpperCase())}
+                    placeholder="Es. MI"
+                    className="w-full h-10 px-3 rounded-xl bg-surface-container-low border border-border-slate font-body-sm text-body-sm text-on-surface placeholder:text-text-muted focus:outline-none focus:border-secondary-container disabled:opacity-65"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* Sezione Sincronizzazione Cloud */}
+            <div className="flex flex-col gap-2.5 pt-3 border-t border-border-slate/80">
+              <div className="flex flex-col gap-0.5">
+                <span className="font-label-md text-label-md font-bold text-on-surface flex items-center gap-2">
+                  <Cloud className="w-4 h-4 text-secondary-container shrink-0" />
+                  <span>Sincronizzazione Cloud</span>
+                </span>
+                <p className="font-body-sm text-[12px] text-text-muted">
+                  Salva i tuoi preventivi online o aggiorna questo dispositivo con gli ultimi dati.
+                </p>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
-                  id="account-verify-neon-btn"
-                  disabled={cloudBusy !== null}
-                  onClick={handleVerifyOnDemand}
-                  className="min-h-[44px] px-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-sm text-label-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
-                >
-                  <RefreshCw className="w-4 h-4 text-primary shrink-0" />
-                  <span>{cloudBusy === "verify" ? "Verifica..." : "Verifica stato"}</span>
-                </button>
-                <button
-                  type="button"
-                  id="account-push-neon-btn"
+                  id="account-push-cloud-btn"
                   disabled={cloudBusy !== null}
                   onClick={handlePushToCloud}
-                  className="min-h-[44px] px-3 rounded-xl bg-primary-container hover:opacity-95 text-on-primary font-label-sm text-label-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                  className="min-h-[48px] px-4 py-2 rounded-xl bg-primary-container hover:opacity-95 text-on-primary flex items-center justify-center gap-2.5 shadow-sm disabled:opacity-60 transition-opacity cursor-pointer"
                 >
-                  <CloudUpload className="w-4 h-4 shrink-0" />
-                  <span>{cloudBusy === "push" ? "Invio..." : "Invia al cloud"}</span>
+                  <CloudUpload className="w-4 h-4 text-secondary-container shrink-0" />
+                  <span className="font-label-md text-label-md font-bold">
+                    {cloudBusy === "push" ? "Sincronizzazione..." : "Sincronizza Ora"}
+                  </span>
                 </button>
                 <button
                   type="button"
-                  id="account-pull-neon-btn"
+                  id="account-pull-cloud-btn"
                   disabled={cloudBusy !== null}
                   onClick={handlePullFromCloud}
-                  className="min-h-[44px] px-3 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-sm text-label-sm font-semibold flex items-center justify-center gap-1.5 disabled:opacity-60 cursor-pointer"
+                  className="min-h-[48px] px-4 py-2 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface flex items-center justify-center gap-2.5 disabled:opacity-60 transition-colors cursor-pointer"
                 >
                   <CloudDownload className="w-4 h-4 text-secondary-container shrink-0" />
-                  <span>{cloudBusy === "pull" ? "Scarico..." : "Ripristina"}</span>
+                  <span className="font-label-md text-label-md font-semibold">
+                    {cloudBusy === "pull" ? "Caricamento..." : "Carica dal Cloud"}
+                  </span>
                 </button>
               </div>
             </div>
 
-            {/* Esportazione Backup PDF sempre disponibile */}
-            <div className="flex flex-col gap-2 pt-2 border-t border-border-slate/80">
-              <span className="font-label-sm text-label-sm font-semibold text-on-surface flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 text-status-success shrink-0" />
-                <span>Backup Locale PDF (sempre disponibile)</span>
-              </span>
+            {/* Sezione Backup Locale Dati */}
+            <div className="flex flex-col gap-2.5 pt-3 border-t border-border-slate/80">
+              <div className="flex flex-col gap-0.5">
+                <span className="font-label-md text-label-md font-bold text-on-surface flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-status-success shrink-0" />
+                  <span>Backup Locale Dati</span>
+                </span>
+                <p className="font-body-sm text-[12px] text-text-muted">
+                  Scarica una copia di sicurezza completa di preventivi e impostazioni sul tuo dispositivo.
+                </p>
+              </div>
               <button
                 type="button"
-                id="account-export-pdf-btn"
+                id="account-export-backup-btn"
                 onClick={handleExportBackup}
-                className="w-full min-h-[44px] px-3.5 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-sm text-label-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
+                className="w-full min-h-[46px] px-4 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Download className="w-4 h-4 text-secondary-container shrink-0" />
-                <span>Esporta Backup</span>
+                <span>Scarica File di Backup (.json)</span>
               </button>
-            </div>
-
-            {/* Controllo per simulare i 4 stati di prova/abbonamento */}
-            <div className="flex flex-col gap-2.5 pt-2 border-t border-border-slate/80">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-label-sm text-label-sm font-bold text-on-surface">
-                  Simula Stato Accesso (Anteprima)
-                </span>
-                <span className="font-body-sm text-[11px] text-text-muted">
-                  Non blocca i test
-                </span>
-              </div>
-              <div className="grid grid-cols-2 gap-2">
-                {STATI_ACCESSO.map((opt) => {
-                  const selected = accessEval.accessState === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      id={`simulate-gate-${opt.id}`}
-                      onClick={() => handleSimulateState(opt.id)}
-                      className={`min-h-[48px] px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
-                        selected
-                          ? "bg-primary-container text-on-primary border-primary-container shadow-sm"
-                          : "bg-surface-container-low hover:bg-surface-container text-on-surface border-border-slate"
-                      }`}
-                    >
-                      <span className="block font-label-sm text-[12px] font-bold leading-tight">
-                        {opt.label}
-                      </span>
-                      <span
-                        className={`block font-body-sm text-[11px] mt-0.5 ${
-                          selected ? "text-on-primary/80" : "text-text-muted"
-                        }`}
-                      >
-                        {opt.hint}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
             </div>
 
             {actionNotice && (
@@ -510,32 +727,9 @@ export default function ListiniIvaPage() {
               </p>
             )}
           </div>
-
-          {/* Anteprima non bloccante della schermata di fine prova */}
-          {showGatePreview && (
-            <div className="rounded-2xl bg-surface-container-low border border-secondary-container/40 p-4 flex flex-col gap-3">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-label-sm text-label-sm font-bold text-on-surface">
-                  Anteprima blocco ({ETICHETTE_STATO[accessEval.accessState]})
-                </span>
-                <button
-                  type="button"
-                  onClick={() => handleSimulateState("trial_active")}
-                  className="min-h-[34px] px-3 rounded-lg bg-surface-card border border-border-slate font-label-sm text-[11px] font-semibold text-on-surface hover:bg-surface-container cursor-pointer"
-                >
-                  Torna a prova attiva
-                </button>
-              </div>
-              <PaywallRegistrationGate
-                accessState={accessEval.accessState}
-                expiresAt={accessEval.expiresAt}
-                onVerifyAccess={handleVerifyOnDemand}
-                onContinueLocalReadOnly={() => handleSimulateState("trial_active")}
-              />
-            </div>
-          )}
         </section>
       </div>
     </StitchShell>
   );
 }
+

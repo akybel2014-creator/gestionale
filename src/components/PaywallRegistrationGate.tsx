@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import {
-  exportLocalBackupPdf,
+  exportLocalBackupJson,
   type AccessState,
 } from "@/services/gestionaleAccessAndSync";
 
@@ -108,8 +108,8 @@ export default function PaywallRegistrationGate({
       : null;
 
   const handleExportBackup = () => {
-    const filename = exportLocalBackupPdf();
-    setBackupNotice(`Backup PDF esportato: ${filename}`);
+    const filename = exportLocalBackupJson();
+    setBackupNotice(`File di backup scaricato: ${filename}`);
   };
 
   const handleManualVerify = async () => {
@@ -153,7 +153,7 @@ export default function PaywallRegistrationGate({
         <p className="mt-2 font-body-sm text-body-sm sm:text-body-md text-on-surface-variant leading-relaxed">
           {needsRegistration
             ? "Il periodo di prova su questo dispositivo è terminato. Le funzioni avanzate e la sincronizzazione cloud sono temporaneamente bloccate: crea il tuo account su CasaLavoroPRO per poi attivare il piano completo (Sito + Gestionale)."
-            : "Il tuo account è registrato su CasaLavoroPRO, ma richiede un abbonamento attivo per sbloccare le funzioni avanzate del gestionale e la sincronizzazione cloud su Neon."}
+            : "Il tuo account è registrato su CasaLavoroPRO, ma richiede un abbonamento attivo per sbloccare le funzioni avanzate del gestionale e la sincronizzazione cloud."}
         </p>
       </div>
 
@@ -165,8 +165,8 @@ export default function PaywallRegistrationGate({
           <span>I tuoi dati locali sono al sicuro</span>
         </span>
         <p className="font-body-sm text-[12px] text-text-muted leading-snug">
-          Puoi sempre scaricare una copia completa in formato <strong>PDF</strong> di tutti i
-          preventivi, interventi e impostazioni salvati sul dispositivo.
+          Puoi sempre scaricare una copia completa di tutti i preventivi, interventi e
+          impostazioni salvati sul dispositivo.
         </p>
       </div>
 
@@ -199,14 +199,14 @@ export default function PaywallRegistrationGate({
           </SafeTargetButton>
         )}
 
-        {/* Pulsante esportazione backup PDF sempre disponibile */}
+        {/* Pulsante backup locale sempre disponibile */}
         <button
           type="button"
           onClick={handleExportBackup}
           className="w-full h-11 rounded-2xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <span className="material-symbols-outlined text-lg text-primary">download</span>
-          <span>Esporta Backup Dati</span>
+          <span>Scarica File di Backup (.json)</span>
         </button>
 
         {onVerifyAccess && (

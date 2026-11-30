@@ -9,7 +9,6 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { api, formatApiError } from "@/lib/api";
-import { supabase } from "@/lib/supabaseClient";
 import { useAuth } from "@/context/AuthContext";
 import { optimizeRemoteImg } from "@/lib/img";
 import { SERVICE_CATEGORIES } from "@/components/landing/CategoryGrid";
@@ -99,24 +98,8 @@ export default function Hero() {
 
     const loadAziende = useCallback(async () => {
         try {
-            // 1. Prova prima da Supabase per reattività in tempo reale e supporto Cloudflare Pages
-            const { data: supaAziende, error: supaErr } = await supabase
-                .from("aziende")
-                .select("id, nome, logo_url, foto, verificata, rating, recensioni_count, created_at")
-                .order("created_at", { ascending: false });
-
-            if (!supaErr && Array.isArray(supaAziende) && supaAziende.length > 0) {
-                setAziende(supaAziende.map(normalizeAzienda));
-                return;
-            }
-        } catch {
-            /* fallback */
-        }
-
-        // 2. Fallback su API locale (Express / Vite middleware)
-        try {
             const { data } = await api.get("/aziende?verificate=true");
-            if (Array.isArray(data) && data.length > 0) {
+            if (Array.isArray(data)) {
                 setAziende(data.map(normalizeAzienda));
             }
         } catch {
@@ -126,19 +109,6 @@ export default function Hero() {
 
     useEffect(() => {
         loadAziende();
-
-        // Supabase Realtime channel su public.aziende
-        let channel = null;
-        try {
-            channel = supabase
-                .channel("realtime-hero-aziende")
-                .on("postgres_changes", { event: "*", schema: "public", table: "aziende" }, () => {
-                    loadAziende();
-                })
-                .subscribe();
-        } catch (err) {
-            console.warn("[Hero] Supabase realtime non disponibile:", err);
-        }
 
         // Eventi locali finestra (stesso tab al submit registrazione azienda con reattività ottimistica immediata)
         const handleNewAziendaEvent = (e) => {
@@ -156,7 +126,6 @@ export default function Hero() {
         const onSimpleUpdate = () => loadAziende();
         window.addEventListener("azienda-registered", handleNewAziendaEvent);
         window.addEventListener("aziende-updated", handleNewAziendaEvent);
-        window.addEventListener("supabase-configured", onSimpleUpdate);
         window.addEventListener("focus", onSimpleUpdate);
 
         // Canale broadcast cross-tab
@@ -173,10 +142,8 @@ export default function Hero() {
         } catch { /* ignora */ }
 
         return () => {
-            if (channel) supabase.removeChannel(channel);
             window.removeEventListener("azienda-registered", handleNewAziendaEvent);
             window.removeEventListener("aziende-updated", handleNewAziendaEvent);
-            window.removeEventListener("supabase-configured", onSimpleUpdate);
             window.removeEventListener("focus", onSimpleUpdate);
             if (bc) bc.close();
         };

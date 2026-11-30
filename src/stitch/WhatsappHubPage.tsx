@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import StitchShell from "./StitchShell";
 import { useTrialSession } from "./TrialGuard";
@@ -6,7 +6,6 @@ import {
   buildWhatsAppMessage,
   buildWhatsAppUrl,
   calculateTotals,
-  fetchCloudQuotes,
   formatEuro,
   getActiveChatId,
   getInitials,
@@ -28,18 +27,6 @@ export default function WhatsappHubPage() {
   const [selectedId, setSelectedId] = useState<string>(() => getActiveChatId());
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [toastTone, setToastTone] = useState<"success" | "warning">("success");
-
-  useEffect(() => {
-    let active = true;
-    void fetchCloudQuotes(isSubscribed).then((cloudChats) => {
-      if (active && cloudChats && cloudChats.length > 0) {
-        setChats(cloudChats);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [isSubscribed]);
 
   const activeChat = chats.find((c) => c.id === selectedId) || chats[0];
 

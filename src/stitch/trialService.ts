@@ -1,6 +1,4 @@
 import FingerprintJS from "@fingerprintjs/fingerprintjs";
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { isSupabaseConfiguredNow, supabase } from "@/lib/supabaseClient";
 
 export type SubscriptionStatus = "trial" | "active" | "expired";
 export type BillingPlanId = "annual" | "monthly";
@@ -31,7 +29,7 @@ export interface TrialEvaluation {
   isTrial: boolean;
   isReadOnly: boolean;
   badgeText: string;
-  source: "supabase_rpc" | "local_fallback";
+  source: "neon" | "local_fallback";
 }
 
 let cachedVisitorId: string | null = null;
@@ -95,7 +93,7 @@ export function evaluateTrialState(
     subscription_status?: string | null;
     status?: string | null;
     is_expired?: boolean | null;
-    source?: "supabase_rpc" | "local_fallback";
+    source?: "neon" | "local_fallback";
   } | null,
   now: Date = new Date()
 ): TrialEvaluation {
@@ -258,54 +256,6 @@ export async function checkOrRegisterDeviceTrial(fallbackUser?: {
   subscription_status?: string | null;
 } | null): Promise<TrialEvaluation> {
   const visitorId = await getDeviceFingerprint();
-
-  if (isSupabaseConfiguredNow()) {
-    try {
-      const client = supabase as SupabaseClient;
-      if (typeof client.rpc !== "function") {
-        throw new Error("Supabase RPC unavailable");
-      }
-    const { data, error } = await client.rpc("check_or_register_trial", {
-      p_device_id: visitorId,
-    });
-
-    const row = Array.isArray(data) ? data[0] : data;
-
-    if (!error && row && typeof row === "object") {
-      const rpcStatus = normalizeSubscriptionStatus(
-        (row as { status?: string; subscription_status?: string }).status ??
-          (row as { subscription_status?: string }).subscription_status
-      );
-      const rpcTrialEndsAt =
-        typeof (row as { trial_ends_at?: string }).trial_ends_at === "string"
-          ? (row as { trial_ends_at: string }).trial_ends_at
-          : null;
-      const rpcIsExpired = Boolean(
-        (row as { is_expired?: boolean }).is_expired
-      );
-
-      saveLocalTrialRecord(
-        {
-          device_id: visitorId,
-          trial_ends_at: rpcTrialEndsAt || undefined,
-          subscription_status: rpcIsExpired ? "expired" : rpcStatus,
-        },
-        visitorId
-      );
-
-      return evaluateTrialState({
-        device_id: visitorId,
-        trial_ends_at: rpcTrialEndsAt,
-        status: rpcStatus,
-        is_expired: rpcIsExpired,
-        source: "supabase_rpc",
-      });
-    }
-    } catch {
-      // Fall back to local fingerprint + Auth user evaluation when RPC is unavailable
-    }
-  }
-
   const localRecord = getOrInitLocalTrialRecord(visitorId);
   const effectiveCreatedAt = fallbackUser?.created_at || localRecord.created_at;
   const effectiveStatus =

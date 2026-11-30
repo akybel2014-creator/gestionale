@@ -2,7 +2,6 @@ import { useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Search, MapPin, ShieldCheck, Star, ArrowRight, SearchX, Siren, Navigation } from "lucide-react";
 import { api, formatApiError } from "@/lib/api";
-import { supabase } from "@/lib/supabaseClient";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -105,58 +104,6 @@ export default function Aziende() {
     const fetchItems = useMemo(() => {
         return async () => {
             try {
-                // 1. Prova prima da Supabase (necessario per Cloudflare Pages e per aggiornamenti in tempo reale)
-                let supaQuery = supabase.from("aziende").select("*");
-                if (categoria) {
-                    supaQuery = supaQuery.contains("categorie", [categoria]);
-                }
-                if (verificate) {
-                    supaQuery = supaQuery.eq("verificata", true);
-                }
-                if (emergenze) {
-                    supaQuery = supaQuery.eq("emergenze", true);
-                }
-                const { data: supaData, error: supaErr } = await supaQuery;
-
-                if (!supaErr && Array.isArray(supaData)) {
-                    let list = supaData.map((d) => ({
-                        id: d.id,
-                        nome: d.nome || "",
-                        categorie: Array.isArray(d.categorie) ? d.categorie : [],
-                        zone: Array.isArray(d.zone) ? d.zone : [],
-                        descrizione: d.descrizione || "",
-                        telefono: d.telefono || "",
-                        logo: d.logo_url || d.logo || null,
-                        foto: Array.isArray(d.foto) ? d.foto : [],
-                        verified: d.verificata !== undefined ? Boolean(d.verificata) : Boolean(d.verified),
-                        plan: d.piano || d.plan || "free",
-                        emergenze: Boolean(d.emergenze),
-                        rating: Number(d.rating) || 0,
-                        recensioni: Number(d.recensioni_count ?? d.recensioni ?? 0),
-                    }));
-
-                    if (q) {
-                        const ql = q.toLowerCase();
-                        list = list.filter((a) =>
-                            (a.nome || "").toLowerCase().includes(ql) ||
-                            (a.descrizione || "").toLowerCase().includes(ql)
-                        );
-                    }
-                    if (zona) {
-                        const zl = zona.toLowerCase();
-                        list = list.filter((a) =>
-                            (a.zone || []).some((z) => (z || "").toLowerCase().includes(zl))
-                        );
-                    }
-                    setItems(list);
-                    setError("");
-                    return;
-                }
-            } catch {
-                /* fallback su API */
-            }
-
-            try {
                 const query = new URLSearchParams();
                 if (q) query.set("q", q);
                 if (zona) query.set("zona", zona);
@@ -181,22 +128,11 @@ export default function Aziende() {
     useEffect(() => {
         fetchItems();
 
-        let channel = null;
-        try {
-            channel = supabase
-                .channel("realtime-aziende-page")
-                .on("postgres_changes", { event: "*", schema: "public", table: "aziende" }, () => {
-                    fetchItems();
-                })
-                .subscribe();
-        } catch { /* ignora */ }
-
         const onUpdate = () => fetchItems();
         window.addEventListener("azienda-registered", onUpdate);
         window.addEventListener("aziende-updated", onUpdate);
 
         return () => {
-            if (channel) supabase.removeChannel(channel);
             window.removeEventListener("azienda-registered", onUpdate);
             window.removeEventListener("aziende-updated", onUpdate);
         };

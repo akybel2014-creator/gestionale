@@ -146,7 +146,7 @@ export default function GestionaleSyncControl({
         <div className="min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <h3 className="font-headline-sm text-headline-sm text-on-surface font-bold">
-              Archivio Locale &amp; Cloud Neon
+              Sincronizzazione Cloud
             </h3>
             <span
               className={`px-2.5 py-0.5 rounded-full font-label-sm text-[11px] font-bold ${outcomeBadge.classes}`}
@@ -159,7 +159,7 @@ export default function GestionaleSyncControl({
             <strong className="text-on-surface font-semibold">
               {formatItalianTimestamp(meta.lastLocalSaveAt)}
             </strong>{" "}
-            · Ultimo sync cloud:{" "}
+            · Ultimo aggiornamento cloud:{" "}
             <strong className="text-on-surface font-semibold">
               {formatItalianTimestamp(meta.lastCloudSyncAt)}
             </strong>
@@ -180,10 +180,10 @@ export default function GestionaleSyncControl({
           onClick={handleSyncToCloud}
           disabled={busyAction !== null}
           aria-busy={busyAction === "push"}
-          className="min-h-[42px] px-4 rounded-xl bg-secondary-container hover:opacity-95 disabled:opacity-60 text-on-secondary font-label-md text-label-md font-bold flex items-center gap-1.5 transition-all cursor-pointer"
+          className="min-h-[42px] px-4 rounded-xl bg-primary-container hover:opacity-95 disabled:opacity-60 text-on-primary font-label-md text-label-md font-bold flex items-center gap-1.5 transition-all cursor-pointer"
         >
-          <span className="material-symbols-outlined text-lg">cloud_upload</span>
-          <span>{busyAction === "push" ? "Sincronizzazione..." : "Sincronizza"}</span>
+          <span className="material-symbols-outlined text-lg text-secondary-container">cloud_upload</span>
+          <span>{busyAction === "push" ? "Sincronizzazione..." : "Sincronizza Ora"}</span>
         </button>
 
         <button
@@ -193,19 +193,25 @@ export default function GestionaleSyncControl({
           aria-busy={busyAction === "pull"}
           className="min-h-[42px] px-3.5 rounded-xl bg-surface-container-low hover:bg-surface-container disabled:opacity-60 border border-border-slate text-on-surface font-label-md text-label-md font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
         >
-          <span className="material-symbols-outlined text-lg">cloud_download</span>
-          <span>{busyAction === "pull" ? "Scaricamento..." : "Ripristina da Cloud"}</span>
+          <span className="material-symbols-outlined text-lg text-secondary-container">cloud_download</span>
+          <span>{busyAction === "pull" ? "Caricamento..." : "Carica dal Cloud"}</span>
         </button>
+      </div>
 
-        <button
-          type="button"
-          onClick={handleExportJson}
-          disabled={busyAction !== null}
-          className="min-h-[42px] px-3 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface-variant font-label-sm text-label-sm font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-        >
-          <span className="material-symbols-outlined text-base">download</span>
-          <span>Backup .json</span>
-        </button>
+      <div className="pt-2 border-t border-border-slate/80 flex flex-wrap items-center justify-between gap-2">
+        <span className="font-label-sm text-label-sm font-bold text-on-surface">
+          Backup Locale Dati
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportJson}
+            disabled={busyAction !== null}
+            className="min-h-[40px] px-3.5 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-sm text-label-sm font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-base text-secondary-container">download</span>
+            <span>Scarica File di Backup (.json)</span>
+          </button>
 
         <input
           ref={fileInputRef}
@@ -214,15 +220,16 @@ export default function GestionaleSyncControl({
           onChange={handleImportJson}
           className="hidden"
         />
-        <button
-          type="button"
-          onClick={() => fileInputRef.current?.click()}
-          disabled={busyAction !== null}
-          className="min-h-[42px] px-3 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface-variant font-label-sm text-label-sm font-semibold flex items-center gap-1 transition-colors cursor-pointer"
-        >
-          <span className="material-symbols-outlined text-base">upload_file</span>
-          <span>Importa .json</span>
-        </button>
+          <button
+            type="button"
+            onClick={() => fileInputRef.current?.click()}
+            disabled={busyAction !== null}
+            className="min-h-[40px] px-3 rounded-xl bg-surface-container-low hover:bg-surface-container text-on-surface-variant font-label-sm text-label-sm font-semibold flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <span className="material-symbols-outlined text-base">upload_file</span>
+            <span>Importa .json</span>
+          </button>
+        </div>
       </div>
     </section>
   );

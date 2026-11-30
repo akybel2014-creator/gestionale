@@ -82,7 +82,7 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: true,
+        enabled: false,
         type: "module",
       },
     }),
@@ -98,5 +98,5 @@ export default defineConfig({
     hmr: false,
     allowedHosts: true,
   },
-  envPrefix: ["VITE_", "SUPABASE_"],
+  envPrefix: ["VITE_"],
 });

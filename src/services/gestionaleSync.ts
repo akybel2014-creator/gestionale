@@ -2,7 +2,7 @@
  * Modulo Local-First + Sincronizzazione su richiesta verso Cloudflare Pages (/api/gestionale) -> Neon Postgres.
  *
  * Principi architetturali:
- * 1. Nessuna dipendenza o chiamata verso Supabase.
+ * 1. Architettura autonoma Locale + Neon Postgres.
  * 2. localStorage + export/import .json restano la fonte primaria per l'uso offline.
  * 3. Nessun fetch automatico in useEffect o polling: tutte le chiamate cloud partono solo su azione esplicita.
  * 4. Guardia anti-doppio-click / debounce per evitare richieste duplicate.

@@ -11,14 +11,8 @@ import {
     ArrowRight,
     Loader2,
     RefreshCw,
-    CheckCircle2,
 } from "lucide-react";
 import { api, formatApiError } from "@/lib/api";
-import {
-    supabase,
-    isSupabaseConfiguredNow,
-    ensureSupabaseConfig,
-} from "@/lib/supabaseClient";
 import { useAuth } from "@/context/AuthContext";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -31,7 +25,7 @@ const COPY = {
         eyebrow: "Noleggio Attrezzi",
         icon: Truck,
         title: "Macchinari e attrezzature a noleggio",
-        text: "Catalogo in tempo reale sincronizzato con Supabase: attrezzature professionali verificate, noleggio a giornata e tariffe trasparenti.",
+        text: "Catalogo in tempo reale: attrezzature professionali verificate, noleggio a giornata e tariffe trasparenti.",
         empty: "Nessun attrezzo disponibile con i filtri selezionati.",
     },
     usato: {
@@ -92,12 +86,8 @@ export default function Annunci({ tipo = "noleggio" }) {
     const [max, setMax] = useState(params.get("max") || "");
 
     const [items, setItems] = useState([]);
-    const [rawCount, setRawCount] = useState(0);
     const [loading, setLoading] = useState(true);
-    const [error, setError] = useState(null);
-    const [authKeyError, setAuthKeyError] = useState(null);
     const [savedIds, setSavedIds] = useState(new Set());
-    const [isLiveSupabase, setIsLiveSupabase] = useState(false);
 
 
 
@@ -135,99 +125,26 @@ export default function Annunci({ tipo = "noleggio" }) {
         }
     };
 
-    // Query in tempo reale da Supabase con gestione robusta degli errori di chiave API
-    const fetchSupabaseItems = useCallback(async () => {
+    // Caricamento catalogo annunci dall'endpoint API locale (/api/annunci)
+    const fetchAnnunci = useCallback(async () => {
         setLoading(true);
-        setError(null);
-
         try {
-            // Assicura che le credenziali siano sincronizzate
-            await ensureSupabaseConfig();
-            const configured = isSupabaseConfiguredNow();
-            setIsLiveSupabase(configured);
-
-            if (configured) {
-                // Interroga la tabella marketplace su Supabase
-                const { data, error: supaErr } = await supabase
-                    .from("marketplace")
-                    .select("*")
-                    .order("created_at", { ascending: false });
-
-                if (supaErr) {
-                    const errMsg = (supaErr.message || "").toLowerCase();
-                    const hintMsg = (supaErr.hint || "").toLowerCase();
-                    const isKeyError =
-                        errMsg.includes("invalid api key") ||
-                        errMsg.includes("jwt") ||
-                        supaErr.code === "PGRST301" ||
-                        hintMsg.includes("api key");
-
-                    if (isKeyError) {
-                        console.warn("[CasaLavoroPRO] Errore Supabase Invalid API Key. Caricamento catalogo di riserva:", supaErr);
-                        setAuthKeyError(
-                            "La chiave API Supabase inserita non è valida o appartiene a un altro progetto. Attivo catalogo di riserva."
-                        );
-                        setIsLiveSupabase(false);
-                        // Fallback trasparente per non mostrare una pagina bianca o rotta
-                        const query = new URLSearchParams({ tipo });
-                        const { data: fallbackRows } = await api.get(`/annunci?${query.toString()}`);
-                        const listaSicura = Array.isArray(fallbackRows) ? fallbackRows : [];
-                        setRawCount(listaSicura.length);
-                        setItems(listaSicura);
-                        return;
-                    }
-                    throw supaErr;
-                }
-
-                setAuthKeyError(null);
-                const listaSicura = Array.isArray(data) ? data : [];
-                setRawCount(listaSicura.length);
-
-                // Mostra tutti i record che non sono esplicitamente impostati su disponibile = false
-                const available = listaSicura.filter((r) => r && r.disponibile !== false);
-                setItems(available);
-            } else {
-                setAuthKeyError(null);
-                // Fallback ad API locale/mock quando le variabili d'ambiente non sono ancora passate
-                const query = new URLSearchParams({ tipo });
-                const { data } = await api.get(`/annunci?${query.toString()}`);
-                const listaSicura = Array.isArray(data) ? data : [];
-                setRawCount(listaSicura.length);
-                setItems(listaSicura);
-            }
+            const query = new URLSearchParams({ tipo });
+            const { data } = await api.get(`/annunci?${query.toString()}`);
+            const listaSicura = Array.isArray(data) ? data : [];
+            setItems(listaSicura.filter((r) => r && r.disponibile !== false));
         } catch (err) {
-            console.error("Errore fetch Supabase marketplace:", err);
-            // In caso di errore generico da Supabase, carica comunque il catalogo locale per non bloccare l'utente
-            try {
-                const query = new URLSearchParams({ tipo });
-                const { data: fb } = await api.get(`/annunci?${query.toString()}`);
-                const listaSicura = Array.isArray(fb) ? fb : [];
-                setItems(listaSicura);
-                setRawCount(listaSicura.length);
-            } catch {
-                setItems([]);
-                setRawCount(0);
-            }
-            setError(
-                err.message ||
-                "Impossibile collegarsi a Supabase. Visualizzazione catalogo di riserva attiva."
-            );
+            console.error("Errore fetch annunci:", err);
+            setItems([]);
+            toast.error(formatApiError(err));
         } finally {
             setLoading(false);
         }
     }, [tipo]);
 
     useEffect(() => {
-        fetchSupabaseItems();
-    }, [fetchSupabaseItems]);
-
-    useEffect(() => {
-        const handleConfigEvent = () => {
-            fetchSupabaseItems();
-        };
-        window.addEventListener("supabase-configured", handleConfigEvent);
-        return () => window.removeEventListener("supabase-configured", handleConfigEvent);
-    }, [fetchSupabaseItems]);
+        fetchAnnunci();
+    }, [fetchAnnunci]);
 
     // Sincronizza i parametri URL
     useEffect(() => {
@@ -504,10 +421,10 @@ export default function Annunci({ tipo = "noleggio" }) {
                             <Button
                                 type="button"
                                 variant="outline"
-                                onClick={fetchSupabaseItems}
+                                onClick={fetchAnnunci}
                                 disabled={loading}
                                 className="rounded-xl border-white/10 text-slate-300 hover:text-white hover:bg-white/5 gap-1.5"
-                                title="Aggiorna da Supabase"
+                                title="Aggiorna catalogo"
                             >
                                 <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
                                 Ricarica

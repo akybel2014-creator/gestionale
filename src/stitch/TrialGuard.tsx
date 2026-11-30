@@ -6,10 +6,14 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import type { SupabaseClient } from "@supabase/supabase-js";
 import { useAuth } from "@/context/AuthContext";
 import { api } from "@/lib/api";
-import { supabase } from "@/lib/supabaseClient";
+import {
+  ACCESS_SYNC_EVENT,
+  exportLocalBackupJson,
+  getCachedAccessEvaluation,
+  verifyAccessAndTrialOnDemand,
+} from "@/services/gestionaleAccessAndSync";
 import {
   checkOrRegisterDeviceTrial,
   evaluateTrialState,
@@ -41,11 +45,11 @@ interface TrialContextValue {
   supportWhatsAppUrl: string;
 }
 
-export const LAUNCH_FREE_MODE = true;
+export const LAUNCH_FREE_MODE = false;
 
 const DEFAULT_EVAL = evaluateTrialState({
   created_at: new Date().toISOString(),
-  subscription_status: LAUNCH_FREE_MODE ? "active" : "trial",
+  subscription_status: "trial",
 });
 
 const TrialContext = createContext<TrialContextValue>({
@@ -93,25 +97,22 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
   const [checkoutBusy, setCheckoutBusy] = useState<boolean>(false);
   const [checkoutNotice, setCheckoutNotice] = useState<string | null>(null);
 
-  const refreshTrialStatus = useCallback(async () => {
+  const syncLocalTrialEvaluation = useCallback(async () => {
     try {
+      const accessCached = getCachedAccessEvaluation();
+      const mappedStatus =
+        accessCached.accessState === "active"
+          ? "active"
+          : accessCached.accessState === "needs_registration" ||
+              accessCached.accessState === "needs_subscription"
+            ? "expired"
+            : user?.subscription_status || azienda?.subscription_status;
+
       const evaluated = await checkOrRegisterDeviceTrial({
         created_at: user?.created_at || azienda?.created_at,
-        subscription_status: LAUNCH_FREE_MODE
-          ? "active"
-          : user?.subscription_status || azienda?.subscription_status,
+        subscription_status: mappedStatus,
       });
-      if (LAUNCH_FREE_MODE) {
-        setTrial({
-          ...evaluated,
-          subscriptionStatus: "active",
-          isActive: true,
-          isExpired: false,
-          isReadOnly: false,
-        });
-      } else {
-        setTrial(evaluated);
-      }
+      setTrial(evaluated);
     } finally {
       setTrialLoading(false);
     }
@@ -122,33 +123,28 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
     azienda?.subscription_status,
   ]);
 
+  // Azione esplicita su richiesta utente per verificare lo stato su Neon (/api/gestionale)
+  const refreshTrialStatus = useCallback(async () => {
+    await verifyAccessAndTrialOnDemand();
+    await syncLocalTrialEvaluation();
+  }, [syncLocalTrialEvaluation]);
+
   useEffect(() => {
-    void refreshTrialStatus();
+    void syncLocalTrialEvaluation();
 
-    const client = supabase as SupabaseClient;
-    const authSub =
-      typeof client.auth?.onAuthStateChange === "function"
-        ? client.auth.onAuthStateChange((_event, session) => {
-            if (session?.user || _event === "SIGNED_IN" || _event === "SIGNED_OUT") {
-              void refreshTrialStatus();
-            }
-          })
-        : null;
-
+    const onSyncEvent = () => {
+      void syncLocalTrialEvaluation();
+    };
+    window.addEventListener(ACCESS_SYNC_EVENT, onSyncEvent);
     const unsubStorage = subscribeTrialUpdates(() => {
-      void refreshTrialStatus();
+      void syncLocalTrialEvaluation();
     });
 
-    const intervalId = window.setInterval(() => {
-      void refreshTrialStatus();
-    }, 60_000);
-
     return () => {
-      authSub?.data?.subscription?.unsubscribe();
+      window.removeEventListener(ACCESS_SYNC_EVENT, onSyncEvent);
       unsubStorage();
-      window.clearInterval(intervalId);
     };
-  }, [refreshTrialStatus]);
+  }, [syncLocalTrialEvaluation]);
 
   const paywallOpen = LAUNCH_FREE_MODE
     ? false
@@ -292,6 +288,7 @@ export function PaywallModal() {
     trial,
     closeEarlyPricing,
     closePaywallToReadOnly,
+    refreshTrialStatus,
     selectedPlan,
     setSelectedPlan,
     checkoutBusy,
@@ -300,7 +297,19 @@ export function PaywallModal() {
     supportWhatsAppUrl,
   } = useTrialSession();
 
+  const [checkingAccess, setCheckingAccess] = useState(false);
+  const [backupNotice, setBackupNotice] = useState<string | null>(null);
   const isEarlyPricing = !trial.isExpired;
+
+  const handleManualRefreshAccess = async () => {
+    if (checkingAccess) return;
+    setCheckingAccess(true);
+    try {
+      await refreshTrialStatus();
+    } finally {
+      setCheckingAccess(false);
+    }
+  };
 
   return (
     <div
@@ -450,14 +459,49 @@ export function PaywallModal() {
           </a>
 
           {!isEarlyPricing && (
-            <button
-              type="button"
-              id="paywall-readonly-btn"
-              onClick={closePaywallToReadOnly}
-              className="w-full min-h-[40px] rounded-xl text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low font-label-sm text-label-sm font-semibold transition-colors cursor-pointer"
+            <>
+              <button
+                type="button"
+                id="paywall-export-backup-btn"
+                onClick={() => {
+                  const filename = exportLocalBackupJson();
+                  setBackupNotice(`File di backup scaricato: ${filename}`);
+                }}
+                className="w-full h-11 rounded-2xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-lg text-primary">download</span>
+                <span>Scarica File di Backup (.json)</span>
+              </button>
+
+              <button
+                type="button"
+                id="paywall-verify-access-btn"
+                disabled={checkingAccess}
+                onClick={handleManualRefreshAccess}
+                className="w-full min-h-[38px] rounded-xl text-primary hover:bg-surface-container-low disabled:opacity-60 font-label-sm text-label-sm font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-base">refresh</span>
+                <span>{checkingAccess ? "Verifica in corso..." : "Ho già attivato · Verifica accesso"}</span>
+              </button>
+
+              <button
+                type="button"
+                id="paywall-readonly-btn"
+                onClick={closePaywallToReadOnly}
+                className="w-full min-h-[40px] rounded-xl text-on-surface-variant hover:text-on-surface hover:bg-surface-container-low font-label-sm text-label-sm font-semibold transition-colors cursor-pointer"
+              >
+                Consulta i preventivi salvati / Stampa PDF (sola lettura)
+              </button>
+            </>
+          )}
+
+          {backupNotice && (
+            <p
+              role="status"
+              className="rounded-xl bg-status-success/12 border border-status-success/30 text-status-success px-3.5 py-2 font-body-sm text-body-sm font-medium"
             >
-              Consulta i preventivi salvati / Stampa PDF (sola lettura)
-            </button>
+              {backupNotice}
+            </p>
           )}
         </div>
       </div>

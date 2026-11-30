@@ -1,12 +1,13 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { LogOut } from "lucide-react";
+import { Download, LogOut, X } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import Logo from "@/components/Logo";
 import {
   getLocalProfilo,
   setLocalAuthSession,
 } from "@/services/gestionaleAccessAndSync";
+import { getPocketChats } from "./pocketStore";
 
 type ActiveTab = "dashboard" | "preventivo" | "whatsapp" | "listini" | "none";
 
@@ -41,7 +42,62 @@ export default function StitchShell({
     logout?: () => Promise<void>;
   };
 
+  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
+  const [isInstalledApp, setIsInstalledApp] = useState(false);
+  const [showIosGuide, setShowIosGuide] = useState(false);
+
+  const isIosDevice =
+    typeof navigator !== "undefined" &&
+    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
+    !(window as any).MSStream;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const standalone =
+      window.matchMedia?.("(display-mode: standalone)")?.matches ||
+      (navigator as any).standalone === true;
+    if (standalone) {
+      setIsInstalledApp(true);
+    }
+
+    const onBeforeInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPromptEvent(e);
+    };
+    const onAppInstalled = () => {
+      setIsInstalledApp(true);
+      setInstallPromptEvent(null);
+    };
+
+    window.addEventListener("beforeinstallprompt", onBeforeInstall);
+    window.addEventListener("appinstalled", onAppInstalled);
+    return () => {
+      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
+      window.removeEventListener("appinstalled", onAppInstalled);
+    };
+  }, []);
+
+  const handleInstallClick = async () => {
+    if (installPromptEvent && typeof installPromptEvent.prompt === "function") {
+      await installPromptEvent.prompt();
+      try {
+        const choice = await installPromptEvent.userChoice;
+        if (choice?.outcome === "accepted") {
+          setIsInstalledApp(true);
+        }
+      } catch {
+        // Ignora
+      }
+      setInstallPromptEvent(null);
+      return;
+    }
+    if (isIosDevice) {
+      setShowIosGuide(true);
+    }
+  };
+
   const localProfilo = getLocalProfilo();
+  const draftCount = getPocketChats().filter((c) => c.status === "Bozza").length;
   const displayName =
     azienda?.nome ||
     user?.name ||
@@ -62,7 +118,11 @@ export default function StitchShell({
     <div className="stitch-app bg-surface font-body-md text-on-surface flex flex-col min-h-screen w-full overflow-x-clip">
       <header className="fixed top-0 inset-x-0 z-50 bg-primary-container/95 backdrop-blur-xl pt-safe shadow-[0_1px_8px_rgba(0,0,0,0.08)]">
         <div className="w-full max-w-5xl lg:max-w-7xl mx-auto h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-2 lg:gap-6">
-          <Link to="/" className="flex items-center shrink-0">
+          <Link
+            to="/"
+            aria-label="CasaLavoroPRO — Torna alla Dashboard"
+            className="flex items-center shrink-0"
+          >
             <Logo size={32} className="[&>span]:text-lg sm:[&>span]:text-xl" />
           </Link>
 
@@ -80,7 +140,7 @@ export default function StitchShell({
                   : "text-on-primary-container hover:text-on-primary hover:bg-white/10"
               }`}
             >
-              <span className="material-symbols-outlined text-lg">dashboard</span>
+              <span className="material-symbols-outlined text-lg" aria-hidden="true">dashboard</span>
               <span>Dashboard</span>
             </Link>
             <Link
@@ -92,7 +152,7 @@ export default function StitchShell({
                   : "text-on-primary-container hover:text-on-primary hover:bg-white/10"
               }`}
             >
-              <span className="material-symbols-outlined text-lg">post_add</span>
+              <span className="material-symbols-outlined text-lg" aria-hidden="true">post_add</span>
               <span>Preventivo</span>
             </Link>
             <Link
@@ -117,24 +177,39 @@ export default function StitchShell({
                     : "text-on-primary-container hover:text-on-primary hover:bg-white/10"
                 }`}
               >
-                <span className="material-symbols-outlined text-lg">tune</span>
+                <span className="material-symbols-outlined text-lg" aria-hidden="true">tune</span>
                 <span>Listini &amp; IVA</span>
               </Link>
             )}
           </nav>
 
           <div className="flex items-center gap-2 min-w-0">
+            {!isInstalledApp && (installPromptEvent || isIosDevice) && (
+              <button
+                type="button"
+                id="header-install-pwa-btn"
+                onClick={handleInstallClick}
+                aria-label="Installa CasaLavoroPRO sul dispositivo"
+                title="Installa CasaLavoroPRO sul dispositivo"
+                className="shrink-0 h-8 px-2.5 rounded-lg bg-secondary-container hover:opacity-95 text-on-secondary font-label-sm text-[11px] font-bold flex items-center gap-1 transition-opacity cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Installa</span>
+              </button>
+            )}
             <Link
               to="/whatsapp"
-              aria-label="Notifiche WhatsApp"
+              aria-label={draftCount > 0 ? `Notifiche WhatsApp (${draftCount} bozze)` : "Notifiche WhatsApp"}
               className="w-10 h-10 flex items-center justify-center rounded-full text-on-primary-container hover:text-on-primary relative transition-colors shrink-0"
             >
-              <span className="material-symbols-outlined text-xl">notifications</span>
-              <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-secondary-container" />
+              <span className="material-symbols-outlined text-xl" aria-hidden="true">notifications</span>
+              {draftCount > 0 && (
+                <span className="absolute top-2 right-2 w-2 h-2 rounded-full bg-secondary-container" aria-hidden="true" />
+              )}
             </Link>
             <Link
               to="/listini-iva"
-              aria-label="Profilo e Listini"
+              aria-label={`Profilo azienda ${displayName} e Listini IVA`}
               className="flex items-center gap-1.5 min-w-0 px-2.5 py-1.5 rounded-lg hover:bg-white/10 transition-colors"
             >
               <span className="font-label-sm text-xs font-semibold text-on-primary truncate max-w-[130px] sm:max-w-[200px]">
@@ -145,6 +220,7 @@ export default function StitchShell({
               type="button"
               id="header-logout-btn"
               onClick={handleLogout}
+              aria-label="Esci dall'account"
               title="Esci dall'account"
               className="shrink-0 h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-on-primary font-label-sm text-[11px] font-semibold flex items-center gap-1 transition-colors cursor-pointer"
             >
@@ -156,7 +232,10 @@ export default function StitchShell({
       </header>
 
       {/* Area principale: compatta su mobile, più ampia su PC (>= 1024px) */}
-      <main className="flex flex-col relative w-full max-w-5xl lg:max-w-7xl mx-auto pt-20 pb-28 lg:pb-12 px-4 sm:px-6 lg:px-8 bg-surface flex-1">
+      <main
+        aria-label="Contenuto principale del gestionale"
+        className="flex flex-col relative w-full max-w-5xl lg:max-w-7xl mx-auto pt-20 pb-28 lg:pb-12 px-4 sm:px-6 lg:px-8 bg-surface flex-1"
+      >
         {children}
       </main>
 
@@ -170,6 +249,7 @@ export default function StitchShell({
           <div className="w-full max-w-5xl mx-auto flex items-center justify-around h-16 px-2 sm:px-4">
             <Link
               to="/"
+              aria-current={activeTab === "dashboard" ? "page" : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 min-w-[64px] h-12 rounded-xl transition-all duration-150 relative ${
                 activeTab === "dashboard"
                   ? "text-on-primary bg-primary"
@@ -177,11 +257,12 @@ export default function StitchShell({
               }`}
               data-path="dashboard-preventivi"
             >
-              <span className="material-symbols-outlined text-2xl">dashboard</span>
+              <span className="material-symbols-outlined text-2xl" aria-hidden="true">dashboard</span>
               <span className="font-label-sm text-label-sm">Dashboard</span>
             </Link>
             <Link
               to="/preventivo"
+              aria-current={activeTab === "preventivo" ? "page" : undefined}
               className={`flex flex-col items-center justify-center gap-0.5 min-w-[64px] h-12 rounded-xl transition-all duration-150 relative ${
                 activeTab === "preventivo"
                   ? "text-on-primary bg-primary"
@@ -189,12 +270,13 @@ export default function StitchShell({
               }`}
               data-path="preventivatore-dettagliato"
             >
-              <span className="material-symbols-outlined text-2xl">post_add</span>
+              <span className="material-symbols-outlined text-2xl" aria-hidden="true">post_add</span>
               <span className="font-label-sm text-label-sm">Preventivo</span>
             </Link>
             <Link
               to="/whatsapp"
-              aria-label="WhatsApp"
+              aria-label={draftCount > 0 ? `WhatsApp (${draftCount} bozze)` : "WhatsApp"}
+              aria-current={activeTab === "whatsapp" ? "page" : undefined}
               className={`flex items-center justify-center min-w-[64px] h-12 rounded-xl transition-all duration-150 relative ${
                 activeTab === "whatsapp"
                   ? "text-[#25D366] bg-primary"
@@ -204,9 +286,11 @@ export default function StitchShell({
             >
               <div className="relative flex items-center justify-center">
                 <WhatsAppIcon className="w-7 h-7" />
-                <span className="absolute -top-1.5 -right-2 px-1 py-0.2 rounded-full bg-secondary-container text-on-secondary font-label-sm text-[10px] leading-tight font-bold">
-                  3
-                </span>
+                {draftCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2 px-1 py-0.2 rounded-full bg-secondary-container text-on-secondary font-label-sm text-[10px] leading-tight font-bold tabular-nums" aria-hidden="true">
+                    {draftCount}
+                  </span>
+                )}
               </div>
             </Link>
             <Link
@@ -219,7 +303,7 @@ export default function StitchShell({
               }`}
               data-path="listini-iva"
             >
-              <span className="material-symbols-outlined text-2xl">tune</span>
+              <span className="material-symbols-outlined text-2xl" aria-hidden="true">tune</span>
               <span className="font-label-sm text-label-sm whitespace-nowrap">Listini &amp; IVA</span>
             </Link>
           </div>
@@ -235,7 +319,7 @@ export default function StitchShell({
               }`}
               data-path="dashboard"
             >
-              <span className="material-symbols-outlined text-2xl">dashboard</span>
+              <span className="material-symbols-outlined text-2xl" aria-hidden="true">dashboard</span>
               <span className="font-label-sm text-label-sm">Dashboard</span>
             </Link>
             <Link
@@ -248,12 +332,12 @@ export default function StitchShell({
               }`}
               data-path="nuovo-preventivo"
             >
-              <span className="material-symbols-outlined text-2xl">post_add</span>
+              <span className="material-symbols-outlined text-2xl" aria-hidden="true">post_add</span>
               <span className="font-label-sm text-label-sm">Preventivo</span>
             </Link>
             <Link
               to="/whatsapp"
-              aria-label="WhatsApp"
+              aria-label={draftCount > 0 ? `WhatsApp (${draftCount} bozze)` : "WhatsApp"}
               aria-current={activeTab === "whatsapp" ? "page" : undefined}
               className={`flex items-center justify-center min-w-[72px] h-12 rounded-xl transition-all duration-150 relative ${
                 activeTab === "whatsapp"
@@ -264,14 +348,56 @@ export default function StitchShell({
             >
               <div className="relative flex items-center justify-center">
                 <WhatsAppIcon className="w-7 h-7" />
-                <span className="absolute -top-1.5 -right-2 px-1 py-0.2 rounded-full bg-secondary-container text-on-secondary font-label-sm text-[10px] leading-tight font-bold">
-                  3
-                </span>
+                {draftCount > 0 && (
+                  <span className="absolute -top-1.5 -right-2 px-1 py-0.2 rounded-full bg-secondary-container text-on-secondary font-label-sm text-[10px] leading-tight font-bold tabular-nums" aria-hidden="true">
+                    {draftCount}
+                  </span>
+                )}
               </div>
             </Link>
           </div>
         )}
       </nav>
+
+      {showIosGuide && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="ios-install-title"
+          className="fixed inset-0 z-[90] bg-primary/70 backdrop-blur-xs flex items-center justify-center p-4"
+          onClick={() => setShowIosGuide(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm bg-surface-card rounded-2xl p-5 shadow-2xl border border-border-slate flex flex-col gap-3"
+          >
+            <div className="flex items-center justify-between gap-2">
+              <h2 id="ios-install-title" className="font-headline-sm text-headline-sm text-on-surface font-bold">
+                Installa su iPhone e iPad
+              </h2>
+              <button
+                type="button"
+                aria-label="Chiudi"
+                onClick={() => setShowIosGuide(false)}
+                className="w-8 h-8 rounded-full bg-surface-container-low flex items-center justify-center text-on-surface-variant cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="font-body-sm text-body-sm text-on-surface-variant leading-relaxed">
+              Tocca l&apos;icona <strong>Condividi</strong> nella barra di Safari e scegli{" "}
+              <strong>Aggiungi a schermata Home</strong> per aprire CasaLavoroPRO come app.
+            </p>
+            <button
+              type="button"
+              onClick={() => setShowIosGuide(false)}
+              className="w-full min-h-[42px] rounded-xl bg-primary-container text-on-primary font-label-md text-label-md font-bold cursor-pointer"
+            >
+              Ho capito
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

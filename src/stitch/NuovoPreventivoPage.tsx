@@ -32,7 +32,9 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
   const [clientName, setClientName] = useState(initialChat.clientName);
   const [clientPhone, setClientPhone] = useState(initialChat.clientPhone);
   const [description, setDescription] = useState(initialChat.description);
-  const [amountInput, setAmountInput] = useState(String(initialChat.amount));
+  const [amountInput, setAmountInput] = useState(
+    initialChat.amount > 0 ? String(initialChat.amount) : ""
+  );
   const [vatOptionId, setVatOptionId] = useState<VatOptionId>(
     initialChat.vatOptionId || settings.defaultVatId
   );
@@ -556,7 +558,7 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
           </div>
 
           {/* Colonna Destra: Riepilogo Calcolo, Box Informativo Detrazione & Invio */}
-          <div className="lg:col-span-5 flex flex-col gap-4 lg:sticky lg:top-28">
+          <div className="lg:col-span-5 flex flex-col gap-4 lg:sticky lg:top-24">
             <section className="bg-primary-container text-on-primary rounded-2xl p-5 shadow-md flex flex-col gap-3">
               <div className="flex items-center justify-between text-on-primary-container font-body-md text-body-md">
                 <span>Imponibile lavori</span>

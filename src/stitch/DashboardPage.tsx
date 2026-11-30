@@ -1,11 +1,10 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 import StitchShell from "./StitchShell";
 import { useTrialSession } from "./TrialGuard";
 import {
   calculateTotals,
   deleteQuoteWithCloudSync,
-  fetchCloudQuotes,
   formatEuro,
   getInitials,
   getPocketChats,
@@ -31,18 +30,6 @@ export default function DashboardPage() {
   const [toastTone, setToastTone] = useState<"success" | "warning">("success");
   const [quoteToDelete, setQuoteToDelete] = useState<PocketChat | null>(null);
   const [deleting, setDeleting] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    void fetchCloudQuotes(isSubscribed).then((cloudChats) => {
-      if (active && cloudChats && cloudChats.length > 0) {
-        setChats(cloudChats);
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [isSubscribed]);
 
   const triggerToast = (
     msg: string,
@@ -87,7 +74,7 @@ export default function DashboardPage() {
         <div className="w-full bg-surface-container-low rounded-2xl p-space-md shadow-sm mb-space-md">
           <div className="flex items-center justify-between mb-space-sm">
             <div className="flex items-center gap-1.5">
-              <span className="material-symbols-outlined text-secondary-container text-lg">insights</span>
+              <span className="material-symbols-outlined text-secondary-container text-lg" aria-hidden="true">insights</span>
               <span className="font-label-sm text-label-sm uppercase tracking-wider text-on-surface-variant font-bold">
                 Riepilogo Preventivi
               </span>
@@ -98,6 +85,7 @@ export default function DashboardPage() {
                 if (!requireActiveTrial()) return;
                 navigate("/preventivo");
               }}
+              aria-label={trial.isExpired ? "Nuovo preventivo non disponibile in sola lettura" : "Crea un nuovo preventivo"}
               aria-disabled={trial.isExpired}
               className={`font-label-sm text-label-sm px-2.5 py-1 rounded-full font-semibold ${
                 trial.isExpired
@@ -141,12 +129,13 @@ export default function DashboardPage() {
 
         {/* Barra ricerca */}
         <div className="relative w-full mb-space-sm">
-          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-text-muted">
+          <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-text-muted" aria-hidden="true">
             <span className="material-symbols-outlined text-xl">search</span>
           </div>
           <input
             className="w-full h-12 pl-11 pr-10 bg-surface-card rounded-xl shadow-sm text-on-surface placeholder:text-text-muted font-body-md text-body-md outline-none transition-all duration-200 focus:shadow-md"
             placeholder="Cerca cliente o lavoro..."
+            aria-label="Cerca preventivo per cliente, lavoro o telefono"
             type="search"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
@@ -157,21 +146,25 @@ export default function DashboardPage() {
             onClick={() => navigate("/listini-iva")}
             className="absolute inset-y-0 right-0 pr-3 flex items-center text-text-muted hover:text-primary transition-colors"
           >
-            <span className="material-symbols-outlined text-xl">tune</span>
+            <span className="material-symbols-outlined text-xl" aria-hidden="true">tune</span>
           </button>
         </div>
 
         {/* Filtri essenziali */}
-        <div className="flex items-center gap-2 overflow-x-auto py-1.5 mb-space-md no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0">
-          <button type="button" onClick={() => setActiveFilter("tutti")} className={chipClass("tutti")}>
+        <div
+          role="group"
+          aria-label="Filtra preventivi per stato"
+          className="flex items-center gap-2 overflow-x-auto py-1.5 mb-space-md no-scrollbar -mx-4 px-4 sm:mx-0 sm:px-0"
+        >
+          <button type="button" aria-pressed={activeFilter === "tutti"} onClick={() => setActiveFilter("tutti")} className={chipClass("tutti")}>
             <span>Tutti</span>
             <span className="text-[11px] opacity-80 tabular-nums">({chats.length})</span>
           </button>
-          <button type="button" onClick={() => setActiveFilter("bozze")} className={chipClass("bozze")}>
+          <button type="button" aria-pressed={activeFilter === "bozze"} onClick={() => setActiveFilter("bozze")} className={chipClass("bozze")}>
             <span>Bozze</span>
             <span className="text-[11px] opacity-80 tabular-nums">({draftCount})</span>
           </button>
-          <button type="button" onClick={() => setActiveFilter("inviati")} className={chipClass("inviati")}>
+          <button type="button" aria-pressed={activeFilter === "inviati"} onClick={() => setActiveFilter("inviati")} className={chipClass("inviati")}>
             <span>Inviati</span>
             <span className="text-[11px] opacity-80 tabular-nums">({sentCount})</span>
           </button>
@@ -263,6 +256,11 @@ export default function DashboardPage() {
                   <div className="flex items-center gap-2 pt-1">
                     <button
                       type="button"
+                      aria-label={
+                        trial.isExpired
+                          ? `Invio preventivo di ${chat.clientName} bloccato per prova scaduta`
+                          : `Invia PDF preventivo di ${chat.clientName} su WhatsApp`
+                      }
                       onClick={async () => {
                         if (!requireActiveTrial()) return;
                         setActiveChatId(chat.id);
@@ -293,14 +291,14 @@ export default function DashboardPage() {
                           : "bg-[#25D366] hover:bg-[#1ebe5d] text-white active:scale-[0.98] cursor-pointer"
                       }`}
                     >
-                      <span className="material-symbols-outlined text-lg">
+                      <span className="material-symbols-outlined text-lg" aria-hidden="true">
                         {trial.isExpired ? "lock" : "chat"}
                       </span>
                       <span>{trial.isExpired ? "Invio bloccato (scaduto)" : "Invia PDF su WhatsApp"}</span>
                     </button>
                     <button
                       type="button"
-                      aria-label="Invia messaggio normale (SMS)"
+                      aria-label={`Invia preventivo di ${chat.clientName} via SMS`}
                       title="Chi non ha WhatsApp: invia messaggio normale (SMS)"
                       onClick={async () => {
                         if (!requireActiveTrial()) return;
@@ -329,31 +327,35 @@ export default function DashboardPage() {
                       aria-disabled={trial.isExpired}
                       className="w-12 h-[48px] rounded-xl bg-primary-container text-on-primary hover:opacity-95 flex items-center justify-center transition-opacity flex-shrink-0 cursor-pointer disabled:opacity-60"
                     >
-                      <span className="material-symbols-outlined text-xl">sms</span>
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">sms</span>
                     </button>
                     <button
                       type="button"
-                      aria-label={trial.isExpired ? "Visualizza preventivo in sola lettura" : "Modifica preventivo"}
+                      aria-label={
+                        trial.isExpired
+                          ? `Visualizza preventivo di ${chat.clientName} in sola lettura`
+                          : `Modifica preventivo di ${chat.clientName}`
+                      }
                       onClick={() => {
                         setActiveChatId(chat.id);
                         navigate("/preventivo");
                       }}
                       className="w-12 h-[48px] rounded-xl bg-surface-container flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors flex-shrink-0"
                     >
-                      <span className="material-symbols-outlined text-xl">
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">
                         {trial.isExpired ? "visibility" : "edit"}
                       </span>
                     </button>
                     <button
                       type="button"
-                      aria-label="Scarica PDF"
+                      aria-label={`Scarica PDF preventivo di ${chat.clientName}`}
                       onClick={() => {
                         const filename = downloadQuotePdf(chat);
                         triggerToast(`PDF scaricato: ${filename}`);
                       }}
                       className="w-12 h-[48px] rounded-xl bg-surface-container flex items-center justify-center text-on-surface-variant hover:text-primary transition-colors flex-shrink-0 cursor-pointer"
                     >
-                      <span className="material-symbols-outlined text-xl">picture_as_pdf</span>
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">picture_as_pdf</span>
                     </button>
                     <button
                       type="button"
@@ -365,7 +367,7 @@ export default function DashboardPage() {
                       }}
                       className="w-12 h-[48px] rounded-xl bg-surface-container flex items-center justify-center text-on-surface-variant hover:text-status-danger hover:bg-error-container/60 transition-colors flex-shrink-0 cursor-pointer"
                     >
-                      <span className="material-symbols-outlined text-xl">delete</span>
+                      <span className="material-symbols-outlined text-xl" aria-hidden="true">delete</span>
                     </button>
                   </div>
                 </div>
@@ -383,10 +385,11 @@ export default function DashboardPage() {
             )}`}
             target="_blank"
             rel="noopener noreferrer"
+            aria-label="Invia suggerimenti allo sviluppatore su WhatsApp (apre in una nuova scheda)"
             className="w-full rounded-2xl bg-surface-container-low hover:bg-surface-container border border-border-slate/70 px-4 py-3.5 flex items-center justify-between gap-3 transition-colors shadow-sm"
           >
             <div className="flex items-center gap-3 min-w-0">
-              <div className="w-10 h-10 rounded-xl bg-[#25D366]/15 text-[#16a34a] flex items-center justify-center shrink-0">
+              <div className="w-10 h-10 rounded-xl bg-[#25D366]/15 text-[#16a34a] flex items-center justify-center shrink-0" aria-hidden="true">
                 <span className="material-symbols-outlined text-xl">forum</span>
               </div>
               <div className="min-w-0">

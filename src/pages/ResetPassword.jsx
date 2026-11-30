@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Logo } from "@/components/Logo";
 import LaunchBanner from "@/components/site/LaunchBanner";
-import { supabase } from "@/lib/supabaseClient";
+import { api, formatApiError } from "@/lib/api";
 
 export default function ResetPassword() {
     const [params] = useSearchParams();
@@ -19,12 +19,11 @@ export default function ResetPassword() {
         e.preventDefault();
         setError("");
         try {
-            const { error: updateErr } = await supabase.auth.updateUser({ password });
-            if (updateErr) throw updateErr;
+            await api.post("/auth/reset-password", { token: _token, password });
             toast.success("Password aggiornata! Ora accedi con la nuova password.");
             navigate("/login");
         } catch (err) {
-            setError(err?.message || "Impossibile aggiornare la password. Apri il link ricevuto via email e riprova.");
+            setError(formatApiError(err) || "Impossibile aggiornare la password. Apri il link ricevuto via email e riprova.");
         }
     };
 

@@ -1,6 +1,4 @@
-import type { SupabaseClient } from "@supabase/supabase-js";
-import { isSupabaseConfiguredNow, supabase } from "@/lib/supabaseClient";
-import { isRlsPermissionError } from "./trialService";
+import { markLocalSaveTimestamp } from "@/services/gestionaleAccessAndSync";
 
 export type VatOptionId = "22" | "10" | "4" | "forfettario_0" | "reverse_0";
 export type BonusOptionId = "none" | "casa_50" | "eco_65" | "barriere_75" | "altri_36";
@@ -119,6 +117,7 @@ export interface PocketChat {
   photoDataUrl?: string;
   status: ChatReadStatus;
   updatedAt: string;
+  numeroPreventivo?: string;
 }
 
 const SETTINGS_KEY = "casalavoro_pocket_settings_v2";
@@ -131,41 +130,7 @@ export const DEFAULT_SETTINGS: PocketSettings = {
   defaultBonusId: "none",
 };
 
-export const DEFAULT_CHATS: PocketChat[] = [
-  {
-    id: "marco",
-    clientName: "Marco Bellini",
-    clientPhone: "+39 348 123 4567",
-    description: "Ristrutturazione Bagno (9 mq) · Via Roma 42",
-    amount: 4380,
-    vatOptionId: "10",
-    bonusOptionId: "casa_50",
-    status: "Letto",
-    updatedAt: "Oggi, 14:22",
-  },
-  {
-    id: "elena",
-    clientName: "Elena Rossi",
-    clientPhone: "+39 349 812 3301",
-    description: "Impianto Idraulico & Caldaia · Viale Monza 118",
-    amount: 2136,
-    vatOptionId: "10",
-    bonusOptionId: "eco_65",
-    status: "Inviato",
-    updatedAt: "Oggi, 11:32",
-  },
-  {
-    id: "colombo",
-    clientName: "Ing. Roberto Colombo",
-    clientPhone: "+39 335 882 1940",
-    description: "Posa Parquet Rovere (85 mq) · Corso Sempione 8",
-    amount: 5909,
-    vatOptionId: "22",
-    bonusOptionId: "none",
-    status: "Letto",
-    updatedAt: "Ieri, 18:45",
-  },
-];
+export const DEFAULT_CHATS: PocketChat[] = [];
 
 export function isUuid(value?: string | null): boolean {
   return Boolean(
@@ -252,9 +217,9 @@ export function savePocketChats(chats: PocketChat[]): void {
 
 export function getActiveChatId(): string {
   try {
-    return localStorage.getItem(ACTIVE_CHAT_KEY) || "marco";
+    return localStorage.getItem(ACTIVE_CHAT_KEY) || "";
   } catch {
-    return "marco";
+    return "";
   }
 }
 
@@ -285,88 +250,6 @@ export function getActiveChat(): PocketChat {
   };
 }
 
-function formatRowUpdatedAt(iso?: string | null): string {
-  if (!iso) {
-    return `Oggi, ${new Date().toLocaleTimeString("it-IT", {
-      hour: "2-digit",
-      minute: "2-digit",
-    })}`;
-  }
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return String(iso);
-  const now = new Date();
-  const sameDay =
-    d.getDate() === now.getDate() &&
-    d.getMonth() === now.getMonth() &&
-    d.getFullYear() === now.getFullYear();
-  const timeStr = d.toLocaleTimeString("it-IT", {
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  return sameDay
-    ? `Oggi, ${timeStr}`
-    : `${d.toLocaleDateString("it-IT")} ${timeStr}`;
-}
-
-function mapSupabaseRowToChat(row: Record<string, unknown>): PocketChat {
-  const rawStatus = String(row.status || "Bozza");
-  const status: ChatReadStatus =
-    rawStatus === "Letto" || rawStatus === "Inviato" ? rawStatus : "Bozza";
-  return {
-    id: String(row.id || `quote-${Date.now()}`),
-    clientName: String(row.client_name || "Cliente Cantiere"),
-    clientPhone: String(row.client_phone || "+39 348 123 4567"),
-    description: String(row.description || ""),
-    amount: Number(row.amount) || 0,
-    vatOptionId: getVatOption(row.vat_option_id).id,
-    bonusOptionId: getBonusOption(row.bonus_option_id).id,
-    photoDataUrl:
-      typeof row.photo_url === "string" && row.photo_url.length > 0
-        ? row.photo_url
-        : undefined,
-    status,
-    updatedAt: formatRowUpdatedAt(
-      typeof row.updated_at === "string"
-        ? row.updated_at
-        : typeof row.created_at === "string"
-          ? row.created_at
-          : null
-    ),
-  };
-}
-
-function canSyncCloud(isSubscribed?: boolean): boolean {
-  return isSubscribed === true && isSupabaseConfiguredNow();
-}
-
-export async function fetchCloudQuotes(isSubscribed = false): Promise<PocketChat[] | null> {
-  if (!canSyncCloud(isSubscribed)) return null;
-
-  try {
-    const client = supabase as SupabaseClient;
-    const {
-      data: { session },
-    } = await client.auth.getSession();
-    if (!session?.user?.id) return null;
-
-    const { data, error } = await client
-      .from("preventivi")
-      .select("*")
-      .eq("user_id", session.user.id)
-      .order("updated_at", { ascending: false });
-
-    if (error || !Array.isArray(data) || data.length === 0) return null;
-
-    const cloudChats = data.map((row) =>
-      mapSupabaseRowToChat(row as Record<string, unknown>)
-    );
-    savePocketChats(cloudChats);
-    return cloudChats;
-  } catch {
-    return null;
-  }
-}
-
 export interface CloudSaveResult {
   chat: PocketChat;
   syncedToCloud: boolean;
@@ -387,90 +270,8 @@ export async function saveQuoteWithCloudSync(input: {
   isSubscribed?: boolean;
 }): Promise<CloudSaveResult> {
   const localSaved = saveQuoteAsActiveChat(input);
-
-  if (!canSyncCloud(input.isSubscribed)) {
-    return { chat: localSaved, syncedToCloud: false, rlsDenied: false };
-  }
-
-  try {
-    const client = supabase as SupabaseClient;
-    const {
-      data: { session },
-    } = await client.auth.getSession();
-    if (!session?.user?.id) {
-      return { chat: localSaved, syncedToCloud: false, rlsDenied: false };
-    }
-
-    const payload = {
-      user_id: session.user.id,
-      client_name: localSaved.clientName,
-      client_phone: localSaved.clientPhone,
-      description: localSaved.description,
-      amount: localSaved.amount,
-      vat_option_id: localSaved.vatOptionId,
-      bonus_option_id: localSaved.bonusOptionId,
-      photo_url: localSaved.photoDataUrl || null,
-      status: input.status || localSaved.status,
-    };
-
-    const targetId = input.existingId || localSaved.id;
-    const response = isUuid(targetId)
-      ? await client
-          .from("preventivi")
-          .update(payload)
-          .eq("id", targetId)
-          .eq("user_id", session.user.id)
-          .select()
-          .single()
-      : await client.from("preventivi").insert(payload).select().single();
-
-    if (response.error) {
-      if (isRlsPermissionError(response.error)) {
-        return {
-          chat: localSaved,
-          syncedToCloud: false,
-          rlsDenied: true,
-          errorMessage: response.error.message,
-        };
-      }
-      return {
-        chat: localSaved,
-        syncedToCloud: false,
-        rlsDenied: false,
-        errorMessage: response.error.message,
-      };
-    }
-
-    if (response.data) {
-      const cloudChat = mapSupabaseRowToChat(
-        response.data as Record<string, unknown>
-      );
-      const seen = new Set<string>();
-      const chats = getPocketChats()
-        .map((c) =>
-          c.id === localSaved.id || c.id === cloudChat.id ? cloudChat : c
-        )
-        .filter((c) => {
-          if (seen.has(c.id)) return false;
-          seen.add(c.id);
-          return true;
-        });
-      savePocketChats(chats);
-      setActiveChatId(cloudChat.id);
-      return { chat: cloudChat, syncedToCloud: true, rlsDenied: false };
-    }
-
-    return { chat: localSaved, syncedToCloud: true, rlsDenied: false };
-  } catch (err) {
-    if (isRlsPermissionError(err)) {
-      return {
-        chat: localSaved,
-        syncedToCloud: false,
-        rlsDenied: true,
-      };
-    }
-    return { chat: localSaved, syncedToCloud: false, rlsDenied: false };
-  }
+  markLocalSaveTimestamp();
+  return { chat: localSaved, syncedToCloud: false, rlsDenied: false };
 }
 
 export function saveQuoteAsActiveChat(input: {
@@ -538,41 +339,19 @@ export function markChatAsSent(chatId: string): PocketChat[] {
 
 export async function markChatAsSentWithCloudSync(
   chatId: string,
-  isSubscribed = false
+  _isSubscribed = false
 ): Promise<{
   chats: PocketChat[];
   rlsDenied: boolean;
 }> {
   const updated = markChatAsSent(chatId);
-  if (!canSyncCloud(isSubscribed)) {
-    return { chats: updated, rlsDenied: false };
-  }
-  try {
-    const client = supabase as SupabaseClient;
-    const {
-      data: { session },
-    } = await client.auth.getSession();
-    if (session?.user?.id && isUuid(chatId)) {
-      const { error } = await client
-        .from("preventivi")
-        .update({ status: "Inviato" })
-        .eq("id", chatId)
-        .eq("user_id", session.user.id);
-      if (error && isRlsPermissionError(error)) {
-        return { chats: updated, rlsDenied: true };
-      }
-    }
-  } catch (err) {
-    if (isRlsPermissionError(err)) {
-      return { chats: updated, rlsDenied: true };
-    }
-  }
+  markLocalSaveTimestamp();
   return { chats: updated, rlsDenied: false };
 }
 
 export async function deleteQuoteWithCloudSync(
   chatId: string,
-  isSubscribed = false
+  _isSubscribed = false
 ): Promise<{
   chats: PocketChat[];
   rlsDenied: boolean;
@@ -583,31 +362,7 @@ export async function deleteQuoteWithCloudSync(
   if (getActiveChatId() === chatId) {
     setActiveChatId(updated[0]?.id || "");
   }
-  if (!canSyncCloud(isSubscribed)) {
-    return { chats: updated, rlsDenied: false };
-  }
-  try {
-    const client = supabase as SupabaseClient;
-    const {
-      data: { session },
-    } = await client.auth.getSession();
-    if (session?.user?.id && isUuid(chatId)) {
-      const { error } = await client
-        .from("preventivi")
-        .delete()
-        .eq("id", chatId)
-        .eq("user_id", session.user.id);
-      if (error && isRlsPermissionError(error)) {
-        savePocketChats(chats);
-        return { chats, rlsDenied: true };
-      }
-    }
-  } catch (err) {
-    if (isRlsPermissionError(err)) {
-      savePocketChats(chats);
-      return { chats, rlsDenied: true };
-    }
-  }
+  markLocalSaveTimestamp();
   return { chats: updated, rlsDenied: false };
 }
 
