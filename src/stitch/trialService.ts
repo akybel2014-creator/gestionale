@@ -5,7 +5,7 @@ import { isSupabaseConfiguredNow, supabase } from "@/lib/supabaseClient";
 export type SubscriptionStatus = "trial" | "active" | "expired";
 export type BillingPlanId = "annual" | "monthly";
 
-export const TRIAL_DURATION_DAYS = 14;
+export const TRIAL_DURATION_DAYS = 30;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOCAL_TRIAL_KEY_PREFIX = "casalavoro_trial_device_v2_";
 const FALLBACK_DEVICE_ID_KEY = "casalavoro_fallback_device_id_v1";

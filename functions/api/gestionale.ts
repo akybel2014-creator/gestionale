@@ -324,7 +324,7 @@ async function evaluateAccessAndPlan(
           ${params.userId},
           ${validProfiloUuid}::uuid,
           NOW(),
-          NOW() + INTERVAL '7 days',
+          NOW() + INTERVAL '30 days',
           true,
           NOW(),
           NOW()
@@ -1223,7 +1223,7 @@ async function handlePost(
           ok: false,
           code: "FORBIDDEN_TRIAL_OVERRIDE",
           error:
-            "Scadenza e stato della prova sono calcolati esclusivamente sul server (NOW() + INTERVAL '7 days').",
+            "Scadenza e stato della prova sono calcolati esclusivamente sul server (NOW() + INTERVAL '30 days').",
         });
       }
 
@@ -1251,7 +1251,7 @@ async function handlePost(
           ${linkedUserId},
           ${profiloId}::uuid,
           NOW(),
-          NOW() + INTERVAL '7 days',
+          NOW() + INTERVAL '30 days',
           true,
           NOW(),
           NOW()

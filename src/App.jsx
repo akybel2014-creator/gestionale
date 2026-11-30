@@ -1,9 +1,13 @@
-import { Component, useEffect, lazy, Suspense } from "react";
+import { Component, useEffect, useState, lazy, Suspense } from "react";
 import { BrowserRouter, Routes, Route, Outlet, Navigate, useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { Toaster } from "@/components/ui/sonner";
 import { AuthProvider, useAuth, dashboardPathFor } from "@/context/AuthContext";
 import { TrialProvider } from "@/stitch/TrialGuard";
+import {
+    ACCESS_SYNC_EVENT,
+    hasLocalAuthSession,
+} from "@/services/gestionaleAccessAndSync";
 import Header from "@/components/site/Header";
 import Footer from "@/components/site/Footer";
 import CookieBanner from "@/components/CookieBanner";
@@ -213,11 +217,23 @@ function PageLoader() {
 
 function StitchAuthGate({ children }) {
     const { user, loading } = useAuth();
-    if (loading) {
+    const [hasLocalSession, setHasLocalSession] = useState(() => hasLocalAuthSession());
+
+    useEffect(() => {
+        const syncLocal = () => setHasLocalSession(hasLocalAuthSession());
+        window.addEventListener(ACCESS_SYNC_EVENT, syncLocal);
+        window.addEventListener("storage", syncLocal);
+        return () => {
+            window.removeEventListener(ACCESS_SYNC_EVENT, syncLocal);
+            window.removeEventListener("storage", syncLocal);
+        };
+    }, []);
+
+    if (loading && !hasLocalSession) {
         return <PageLoader />;
     }
-    if (!user) {
-        return <StitchAuthPage />;
+    if (!user && !hasLocalSession) {
+        return <StitchAuthPage onAuthenticated={() => setHasLocalSession(true)} />;
     }
     return children;
 }

@@ -118,6 +118,8 @@ const PROFILO_KEY = "casalavoro_profilo_v1";
 const DEVICE_ID_KEY = "casalavoro_fallback_device_id_v1";
 const ACCESS_CACHE_KEY = "casalavoro_neon_access_cache_v1";
 const SYNC_META_KEY = "casalavoro_sync_meta_v1";
+const LOCAL_SESSION_KEY = "casalavoro_local_auth_session_v1";
+const PREVIEW_MODE_KEY = "casalavoro_preview_test_mode_v1";
 
 export const ACCESS_SYNC_EVENT = "casalavoro-access-sync-updated";
 
@@ -347,8 +349,8 @@ export function getCachedAccessEvaluation(): AccessEvaluation {
     };
   }
 
-  // Nessuna cache ancora presente: inizializza fallback locale di 7 giorni
-  const defaultExpiresAt = new Date(Date.now() + 7 * 86_400_000).toISOString();
+  // Nessuna cache ancora presente: inizializza fallback locale di 30 giorni
+  const defaultExpiresAt = new Date(Date.now() + 30 * 86_400_000).toISOString();
   const initial: AccessEvaluation = {
     ok: true,
     source: "local_cache",
@@ -356,10 +358,10 @@ export function getCachedAccessEvaluation(): AccessEvaluation {
     accessState: "trial_active",
     canUseCloud: true,
     canUseAdvanced: true,
-    daysRemaining: 7,
+    daysRemaining: 30,
     expiresAt: defaultExpiresAt,
     profilo,
-    message: "Modalità Local-First in prova gratuita (7 giorni).",
+    message: "Modalità Local-First in prova gratuita (30 giorni).",
   };
   safeWriteJson(ACCESS_CACHE_KEY, initial);
   return initial;
@@ -378,6 +380,228 @@ export function buildLocalBackupPayload(): LocalBackupPayload {
     impostazioni: getLocalImpostazioni(),
     profilo: getLocalProfilo(),
   };
+}
+
+function sanitizeBackupPdfText(input: string): string {
+  return input
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/€/g, "EUR ")
+    .replace(/[^\x20-\x7E]/g, " ")
+    .replace(/\\/g, "\\\\")
+    .replace(/\(/g, "\\(")
+    .replace(/\)/g, "\\)");
+}
+
+function wrapBackupPdfText(text: string, maxChars: number): string[] {
+  const words = (text || "").trim().split(/\s+/).filter(Boolean);
+  if (words.length === 0) return ["-"];
+  const lines: string[] = [];
+  let current = "";
+  for (const word of words) {
+    if (!current) {
+      current = word;
+    } else if (current.length + 1 + word.length <= maxChars) {
+      current += " " + word;
+    } else {
+      lines.push(current);
+      current = word;
+    }
+  }
+  if (current) lines.push(current);
+  return lines;
+}
+
+function formatEurPlain(value: number): string {
+  const safe = Number.isFinite(value) ? value : 0;
+  return `EUR ${safe.toFixed(2).replace(".", ",")}`;
+}
+
+export function generateBackupPdfBlob(): Blob {
+  const payload = buildLocalBackupPayload();
+  const dateLabel = new Date(payload.exportedAt).toLocaleString("it-IT");
+
+  const pagesOps: string[][] = [[]];
+  let currentOps = pagesOps[0];
+  let cursorY = 780;
+
+  const ensureSpace = (neededHeight: number) => {
+    if (cursorY - neededHeight < 55) {
+      currentOps = [];
+      pagesOps.push(currentOps);
+      cursorY = 785;
+    }
+  };
+
+  const addText = (x: number, y: number, font: "F1" | "F2", size: number, text: string) => {
+    currentOps.push(`BT /${font} ${size} Tf ${x} ${y} Td (${sanitizeBackupPdfText(text)}) Tj ET`);
+  };
+
+  const addDivider = () => {
+    ensureSpace(14);
+    currentOps.push(`0.7 w 0.84 0.87 0.91 RG 48 ${cursorY} m 547 ${cursorY} l S`);
+    cursorY -= 16;
+  };
+
+  const addHeading = (title: string) => {
+    ensureSpace(28);
+    currentOps.push("0.12 0.16 0.22 rg");
+    addText(48, cursorY, "F2", 12, title);
+    cursorY -= 18;
+  };
+
+  const addLineText = (text: string, font: "F1" | "F2" = "F1", size = 10, indent = 48) => {
+    const wrapped = wrapBackupPdfText(text, size >= 11 ? 78 : 88);
+    for (const line of wrapped) {
+      ensureSpace(16);
+      currentOps.push("0.15 0.18 0.22 rg");
+      addText(indent, cursorY, font, size, line);
+      cursorY -= 14;
+    }
+  };
+
+  // Intestazione prima pagina
+  currentOps.push("0.12 0.16 0.22 rg 40 735 515 65 re f");
+  currentOps.push("1 1 1 rg");
+  addText(56, 774, "F2", 18, "CasaLavoroPRO - Backup Dati Gestionale");
+  addText(56, 752, "F1", 10, `Esportato il: ${dateLabel}`);
+  cursorY = 708;
+
+  // Profilo
+  addHeading("PROFILO E IMPRESA");
+  const p = payload.profilo;
+  if (p) {
+    addLineText(`Azienda / Nome: ${p.ragioneSociale || p.nomeCompleto || "-"}`);
+    addLineText(`Email: ${p.email || "-"}  |  Telefono: ${p.telefono || "-"}`);
+    if (p.partitaIva || p.comune) {
+      addLineText(`P.IVA: ${p.partitaIva || "-"}  |  Comune: ${p.comune || "-"} ${p.provincia ? `(${p.provincia})` : ""}`);
+    }
+  } else {
+    addLineText("Nessun profilo aziendale salvato sul dispositivo.");
+  }
+  cursorY -= 4;
+  addDivider();
+
+  // Impostazioni
+  addHeading("IMPOSTAZIONI PREDEFINITE");
+  const imp = payload.impostazioni;
+  addLineText(
+    `Tariffa oraria base: ${formatEurPlain(imp.hourlyRate)}/ora  |  IVA predefinita: ${imp.defaultVatId}  |  Bonus: ${imp.defaultBonusId}`
+  );
+  cursorY -= 4;
+  addDivider();
+
+  // Preventivi
+  addHeading(`PREVENTIVI SALVATI (${payload.preventivi.length})`);
+  if (payload.preventivi.length === 0) {
+    addLineText("Nessun preventivo salvato in locale.");
+  } else {
+    payload.preventivi.forEach((chat, idx) => {
+      const { imponibile, ivaImporto, totale } = computePreventivoAmounts(chat);
+      ensureSpace(46);
+      addLineText(
+        `${idx + 1}. ${chat.clientName || "Cliente"} (${chat.clientPhone || "-"}) - Stato: ${chat.status || "Bozza"}`,
+        "F2",
+        10
+      );
+      addLineText(`Lavoro: ${chat.description || "-"}`, "F1", 10, 56);
+      addLineText(
+        `Imponibile: ${formatEurPlain(imponibile)}  |  IVA (${chat.vatOptionId}): ${formatEurPlain(ivaImporto)}  |  Totale: ${formatEurPlain(totale)}  |  Aggiornato: ${chat.updatedAt || "-"}`,
+        "F1",
+        9,
+        56
+      );
+      cursorY -= 6;
+    });
+  }
+  addDivider();
+
+  // Interventi
+  addHeading(`INTERVENTI SALVATI (${payload.interventi.length})`);
+  if (payload.interventi.length === 0) {
+    addLineText("Nessun intervento salvato in locale.");
+  } else {
+    payload.interventi.forEach((interv, idx) => {
+      ensureSpace(34);
+      addLineText(`${idx + 1}. ${interv.titolo} - Stato: ${interv.stato || "pianificato"}`, "F2", 10);
+      addLineText(
+        `Luogo: ${interv.luogo || "-"}  |  Note: ${interv.note || "-"}`,
+        "F1",
+        9,
+        56
+      );
+      cursorY -= 6;
+    });
+  }
+
+  // Costruzione oggetti PDF multi-pagina (%PDF-1.4)
+  // 1: Catalog, 2: Pages, 3: F1, 4: F2, poi coppie (Page obj, Content obj)
+  const pageCount = pagesOps.length;
+  const pageObjIds: number[] = [];
+  const objects: string[] = [];
+
+  for (let i = 0; i < pageCount; i += 1) {
+    pageObjIds.push(5 + i * 2);
+  }
+
+  objects.push("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n");
+  objects.push(
+    `2 0 obj\n<< /Type /Pages /Kids [${pageObjIds.map((id) => `${id} 0 R`).join(" ")}] /Count ${pageCount} >>\nendobj\n`
+  );
+  objects.push("3 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n");
+  objects.push("4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>\nendobj\n");
+
+  for (let i = 0; i < pageCount; i += 1) {
+    const pageId = 5 + i * 2;
+    const contentId = pageId + 1;
+    const streamStr = pagesOps[i].join("\n");
+    objects.push(
+      `${pageId} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents ${contentId} 0 R /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>\nendobj\n`
+    );
+    objects.push(
+      `${contentId} 0 obj\n<< /Length ${streamStr.length} >>\nstream\n${streamStr}\nendstream\nendobj\n`
+    );
+  }
+
+  let pdf = "%PDF-1.4\n";
+  const offsets: number[] = [0];
+  for (const obj of objects) {
+    offsets.push(pdf.length);
+    pdf += obj;
+  }
+  const xrefStart = pdf.length;
+  pdf += `xref\n0 ${objects.length + 1}\n`;
+  pdf += "0000000000 65535 f \n";
+  for (let i = 1; i < offsets.length; i += 1) {
+    pdf += `${String(offsets[i]).padStart(10, "0")} 00000 n \n`;
+  }
+  pdf += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`;
+
+  return new Blob([pdf], { type: "application/pdf" });
+}
+
+/**
+ * Esporta e scarica un file PDF leggibile con tutti i dati salvati sul dispositivo.
+ */
+export function exportLocalBackupPdf(): string {
+  const payload = buildLocalBackupPayload();
+  const datePart = payload.exportedAt.slice(0, 10);
+  const filename = `casalavoropro_backup_${datePart}.pdf`;
+
+  if (typeof document !== "undefined") {
+    const blob = generateBackupPdfBlob();
+    const url = URL.createObjectURL(blob);
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = filename;
+    anchor.rel = "noopener";
+    document.body.appendChild(anchor);
+    anchor.click();
+    document.body.removeChild(anchor);
+    window.setTimeout(() => URL.revokeObjectURL(url), 15000);
+  }
+
+  return filename;
 }
 
 export function exportLocalBackupJson(): string {
@@ -714,7 +938,7 @@ export async function syncToCloud(options: SyncRequestOptions): Promise<SyncActi
   if (isOfflineBrowser()) {
     const meta = updateSyncStatusMeta({
       lastCloudOutcome: "offline",
-      lastCloudMessage: "Sei offline: i dati restano salvati in locale ed esportabili in .json.",
+      lastCloudMessage: "Sei offline: i dati restano salvati in locale ed esportabili in PDF.",
     });
     return { ok: false, message: meta.lastCloudMessage, meta };
   }
@@ -1035,3 +1259,289 @@ export async function pullFromCloud(options: SyncRequestOptions): Promise<SyncAc
     releaseGuard("pullFromCloud");
   }
 }
+
+function createValidUuid(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  // Fallback RFC4122 v4 compatibile con il validatore UUID lato server
+  return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0;
+    const v = c === "x" ? r : (r & 0x3) | 0x8;
+    return v.toString(16);
+  });
+}
+
+/**
+ * Verifica se esiste una sessione locale attiva per l'ingresso nel gestionale Local-First.
+ */
+export function hasLocalAuthSession(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return localStorage.getItem(LOCAL_SESSION_KEY) === "1" && Boolean(getLocalProfilo()?.email);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Imposta o rimuove la sessione locale mantenendo intatti preventivi, interventi e impostazioni in localStorage.
+ */
+export function setLocalAuthSession(active: boolean): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (active) {
+      localStorage.setItem(LOCAL_SESSION_KEY, "1");
+    } else {
+      localStorage.removeItem(LOCAL_SESSION_KEY);
+      localStorage.removeItem(PREVIEW_MODE_KEY);
+    }
+    emitAccessSyncUpdate();
+  } catch {
+    // Ignora eventuali errori di storage
+  }
+}
+
+/**
+ * Salva il profilo in locale (Local-First) e, se online e richiesto dall'azione utente,
+ * registra o verifica il profilo su Neon tramite /api/gestionale (zero Supabase, zero polling).
+ */
+export async function registerOrAccessLocalFirstOnDemand(options: {
+  mode: "register" | "login";
+  email: string;
+  companyName?: string;
+  formattedPhone?: string;
+}): Promise<{ ok: boolean; profilo: LocalProfilo; syncedToNeon: boolean; message: string }> {
+  const cleanEmail = options.email.trim().toLowerCase();
+  const existing = getLocalProfilo();
+  const reuseId =
+    existing && isUuid(existing.id) && existing.email.toLowerCase() === cleanEmail
+      ? existing.id
+      : createValidUuid();
+
+  const cleanCompany = (options.companyName || existing?.ragioneSociale || existing?.nomeCompleto || "").trim();
+  const cleanPhone = (options.formattedPhone || existing?.telefono || "").trim();
+
+  const profilo: LocalProfilo = {
+    ...(existing || {}),
+    id: reuseId,
+    email: cleanEmail,
+    nomeCompleto: cleanCompany || existing?.nomeCompleto || cleanEmail.split("@")[0],
+    ragioneSociale: cleanCompany || existing?.ragioneSociale || null,
+    telefono: cleanPhone || existing?.telefono || null,
+    ruolo: "azienda",
+  };
+
+  saveLocalProfilo(profilo);
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.removeItem(PREVIEW_MODE_KEY);
+    } catch {
+      // Ignora errori storage
+    }
+  }
+  setLocalAuthSession(true);
+
+  if (isOfflineBrowser()) {
+    return {
+      ok: true,
+      profilo,
+      syncedToNeon: false,
+      message: "Accesso salvato in locale (modalità offline attiva).",
+    };
+  }
+
+  const deviceId = getOrCreateDeviceId();
+  try {
+    if (options.mode === "register") {
+      const res = await callGestionaleApi<{
+        item?: Record<string, unknown> | null;
+        access?: {
+          accessState?: AccessState;
+          canUseCloud?: boolean;
+          canUseAdvanced?: boolean;
+          daysRemaining?: number;
+          trial?: { expires_at?: string } | null;
+          reason?: string;
+        };
+      }>("POST", {
+        body: {
+          resource: "profili",
+          userId: profilo.id,
+          deviceId,
+          profiloId: profilo.id,
+          payload: {
+            email: profilo.email,
+            nome_completo: profilo.nomeCompleto || null,
+            ragione_sociale: profilo.ragioneSociale || null,
+            telefono: profilo.telefono || null,
+            ruolo: "azienda",
+          },
+        },
+      });
+
+      const serverProfilo = mapServerProfilo(res.item);
+      if (serverProfilo) {
+        saveLocalProfilo(serverProfilo);
+      }
+      if (res.access?.accessState) {
+        safeWriteJson(ACCESS_CACHE_KEY, {
+          ok: true,
+          source: "neon",
+          deviceId,
+          accessState: res.access.accessState,
+          canUseCloud: Boolean(res.access.canUseCloud),
+          canUseAdvanced: Boolean(res.access.canUseAdvanced),
+          daysRemaining: Number(res.access.daysRemaining) || 0,
+          expiresAt: res.access.trial?.expires_at ?? null,
+          profilo: serverProfilo ?? profilo,
+          message: res.access.reason || "Profilo registrato su Neon.",
+        });
+        emitAccessSyncUpdate();
+      }
+      return {
+        ok: true,
+        profilo: serverProfilo ?? profilo,
+        syncedToNeon: true,
+        message: "Account registrato e collegato al cloud Neon.",
+      };
+    }
+
+    const accessEval = await verifyAccessAndTrialOnDemand({
+      userId: profilo.id,
+      profiloId: profilo.id,
+    });
+    return {
+      ok: true,
+      profilo: accessEval.profilo ?? profilo,
+      syncedToNeon: accessEval.source === "neon",
+      message: accessEval.message,
+    };
+  } catch {
+    // Strategia Local-First: non blocca mai l'accesso se /api/gestionale non è raggiungibile
+    return {
+      ok: true,
+      profilo,
+      syncedToNeon: false,
+      message: "Accesso attivato in modalità Local-First.",
+    };
+  }
+}
+
+/**
+ * Indica se la sessione corrente è stata avviata in modalità profilo di prova / anteprima.
+ */
+export function isPreviewTestMode(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return localStorage.getItem(PREVIEW_MODE_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Attiva in un clic la modalità anteprima/test con profilo locale pronto,
+ * senza chiamate automatiche né dipendenze Supabase, preservando i dati locali esistenti.
+ */
+export function enterPreviewTestProfile(): {
+  profilo: LocalProfilo;
+  evaluation: AccessEvaluation;
+} {
+  const existing = getLocalProfilo();
+  const deviceId = getOrCreateDeviceId();
+
+  const profilo: LocalProfilo =
+    existing && existing.email
+      ? {
+          ...existing,
+          id: isUuid(existing.id) ? existing.id : createValidUuid(),
+          nomeCompleto: existing.nomeCompleto || "Impresa Demo CasaLavoroPRO",
+          ragioneSociale: existing.ragioneSociale || existing.nomeCompleto || "Impresa Demo CasaLavoroPRO",
+          telefono: existing.telefono || "+39 348 1234567",
+          ruolo: existing.ruolo || "azienda",
+        }
+      : {
+          id: createValidUuid(),
+          email: "anteprima@casalavoropro.it",
+          nomeCompleto: "Mario Rossi Termoidraulica (Demo)",
+          ragioneSociale: "Mario Rossi Termoidraulica",
+          telefono: "+39 348 1234567",
+          comune: "Milano",
+          provincia: "MI",
+          ruolo: "azienda",
+          pianoStato: "trial",
+        };
+
+  saveLocalProfilo(profilo);
+
+  // Popola interventi demo solo se l'archivio locale è vuoto, per ispezionare subito tutte le sezioni e il backup .json
+  if (getLocalInterventi().length === 0) {
+    saveLocalInterventi([
+      {
+        id: createValidUuid(),
+        titolo: "Sostituzione caldaia a condensazione + valvole termostatiche",
+        luogo: "Via Roma 14, Milano",
+        dataIntervento: nowIso(),
+        stato: "pianificato",
+        note: "Intervento di anteprima locale modificabile ed esportabile in .json.",
+        fotoUrls: [],
+        updatedAt: nowIso(),
+      },
+    ]);
+  }
+
+  if (typeof window !== "undefined") {
+    try {
+      localStorage.setItem(PREVIEW_MODE_KEY, "1");
+    } catch {
+      // Ignora errori storage
+    }
+  }
+
+  setLocalAuthSession(true);
+  const evaluation = setSimulatedAccessState("trial_active");
+  return { profilo, evaluation };
+}
+
+/**
+ * Consente di simulare localmente i 4 stati del gate (`trial_active`, `needs_registration`,
+ * `needs_subscription`, `active`) a scopo anteprima/test senza eseguire fetch automatici.
+ */
+export function setSimulatedAccessState(nextState: AccessState): AccessEvaluation {
+  const deviceId = getOrCreateDeviceId();
+  const profilo = getLocalProfilo();
+  const isAllowed = nextState === "trial_active" || nextState === "active";
+  const expiresAt =
+    nextState === "trial_active"
+      ? new Date(Date.now() + 30 * 86_400_000).toISOString()
+      : nextState === "needs_registration" || nextState === "needs_subscription"
+        ? new Date(Date.now() - 86_400_000).toISOString()
+        : null;
+
+  const messageMap: Record<AccessState, string> = {
+    trial_active: "Simulazione attiva: periodo di prova attivo (30 giorni rimanenti).",
+    needs_registration: "Simulazione attiva: prova terminata, richiesta registrazione su CasaLavoroPRO.",
+    needs_subscription: "Simulazione attiva: richiesta attivazione piano completo (Sito + Gestionale).",
+    active: "Simulazione attiva: abbonamento CasaLavoroPRO completo attivo.",
+  };
+
+  const evaluation: AccessEvaluation = {
+    ok: true,
+    source: "local_cache",
+    deviceId,
+    accessState: nextState,
+    canUseCloud: isAllowed,
+    canUseAdvanced: isAllowed,
+    daysRemaining: nextState === "trial_active" ? 30 : 0,
+    expiresAt,
+    profilo,
+    message: messageMap[nextState],
+  };
+
+  safeWriteJson(ACCESS_CACHE_KEY, evaluation);
+  emitAccessSyncUpdate();
+  return evaluation;
+}
+
+

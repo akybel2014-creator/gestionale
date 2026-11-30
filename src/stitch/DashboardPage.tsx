@@ -13,7 +13,11 @@ import {
   setActiveChatId,
   type PocketChat,
 } from "./pocketStore";
-import { downloadQuotePdf, sendQuotePdfDirectlyToWhatsApp } from "./pdfGenerator";
+import {
+  downloadQuotePdf,
+  sendQuoteByNormalSms,
+  sendQuotePdfDirectlyToWhatsApp,
+} from "./pdfGenerator";
 
 type FilterType = "tutti" | "bozze" | "inviati";
 
@@ -174,9 +178,9 @@ export default function DashboardPage() {
         </div>
 
         {/* Lista Preventivi / Clienti */}
-        <div className="flex flex-col gap-space-md w-full">
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-space-md w-full">
           {filteredChats.length === 0 ? (
-            <div className="w-full bg-surface-card rounded-2xl p-6 text-center shadow-sm flex flex-col items-center gap-3">
+            <div className="lg:col-span-2 w-full bg-surface-card rounded-2xl p-6 text-center shadow-sm flex flex-col items-center gap-3">
               <p className="font-body-md text-body-md text-text-muted">
                 Nessun preventivo trovato.
               </p>
@@ -293,6 +297,39 @@ export default function DashboardPage() {
                         {trial.isExpired ? "lock" : "chat"}
                       </span>
                       <span>{trial.isExpired ? "Invio bloccato (scaduto)" : "Invia PDF su WhatsApp"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Invia messaggio normale (SMS)"
+                      title="Chi non ha WhatsApp: invia messaggio normale (SMS)"
+                      onClick={async () => {
+                        if (!requireActiveTrial()) return;
+                        const result = sendQuoteByNormalSms(chat);
+                        if (result.ok === false) {
+                          triggerToast(result.errorMessage, "warning", 4000);
+                          return;
+                        }
+                        const { chats: updated, rlsDenied } = await markChatAsSentWithCloudSync(
+                          chat.id,
+                          isSubscribed
+                        );
+                        if (rlsDenied) {
+                          forceExpireAndOpenPaywall();
+                          return;
+                        }
+                        setChats(updated);
+                        triggerToast(
+                          result.hasPhone
+                            ? "App Messaggi (SMS) aperta con il preventivo."
+                            : "App Messaggi (SMS) aperta: scegli il destinatario.",
+                          "success",
+                          4000
+                        );
+                      }}
+                      aria-disabled={trial.isExpired}
+                      className="w-12 h-[48px] rounded-xl bg-primary-container text-on-primary hover:opacity-95 flex items-center justify-center transition-opacity flex-shrink-0 cursor-pointer disabled:opacity-60"
+                    >
+                      <span className="material-symbols-outlined text-xl">sms</span>
                     </button>
                     <button
                       type="button"

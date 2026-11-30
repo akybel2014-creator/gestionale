@@ -1,4 +1,6 @@
 import {
+  buildSmsMessage,
+  buildSmsUrl,
   buildWhatsAppMessage,
   calculateTotals,
   formatEuro,
@@ -171,13 +173,28 @@ export function downloadQuotePdf(chat: PocketChat): string {
   return filename;
 }
 
+function openExternalLink(url: string, newTab: boolean): void {
+  const a = document.createElement("a");
+  a.href = url;
+  if (newTab) {
+    a.target = "_blank";
+    a.rel = "noopener noreferrer";
+  }
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+}
+
 export type DirectWhatsAppPdfResult =
   | { ok: true; filename: string; waUrl: string }
   | { ok: false; errorMessage: string };
 
 export function sendQuotePdfDirectlyToWhatsApp(chat: PocketChat): DirectWhatsAppPdfResult {
-  const { isValid, formattedPhone } = formatItalianWhatsAppPhone(chat.clientPhone);
-  if (!isValid) {
+  const rawPhone = (chat.clientPhone || "").trim();
+  const { isValid, formattedPhone } = formatItalianWhatsAppPhone(rawPhone);
+
+  // Se l'utente ha digitato un numero ma non è valido, avvisa; se il campo è vuoto permette di scegliere il contatto in WhatsApp
+  if (rawPhone && !isValid) {
     return {
       ok: false,
       errorMessage: "Inserisci un numero di cellulare italiano valido prima di inviare",
@@ -186,11 +203,39 @@ export function sendQuotePdfDirectlyToWhatsApp(chat: PocketChat): DirectWhatsApp
 
   const filename = downloadQuotePdf(chat);
   const message = buildWhatsAppMessage(chat);
-  const waUrl = `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
+  const waUrl = isValid
+    ? `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`
+    : `https://wa.me/?text=${encodeURIComponent(message)}`;
 
   setTimeout(() => {
-    window.location.assign(waUrl);
+    openExternalLink(waUrl, true);
   }, 350);
 
   return { ok: true, filename, waUrl };
+}
+
+export type DirectSmsResult =
+  | { ok: true; smsUrl: string; hasPhone: boolean }
+  | { ok: false; errorMessage: string };
+
+/**
+ * Invia il riepilogo del preventivo tramite messaggio normale (SMS)
+ * per i clienti che non usano WhatsApp.
+ */
+export function sendQuoteByNormalSms(chat: PocketChat): DirectSmsResult {
+  const rawPhone = (chat.clientPhone || "").trim();
+  const { isValid } = formatItalianWhatsAppPhone(rawPhone);
+
+  if (rawPhone && !isValid) {
+    return {
+      ok: false,
+      errorMessage: "Inserisci un numero di cellulare italiano valido per inviare il messaggio",
+    };
+  }
+
+  const message = buildSmsMessage(chat);
+  const smsUrl = buildSmsUrl(rawPhone, message);
+  openExternalLink(smsUrl, false);
+
+  return { ok: true, smsUrl, hasPhone: isValid };
 }

@@ -1,7 +1,7 @@
 import React, { useState } from "react";
 import { useInRouterContext, useNavigate } from "react-router-dom";
 import {
-  exportLocalBackupJson,
+  exportLocalBackupPdf,
   type AccessState,
 } from "@/services/gestionaleAccessAndSync";
 
@@ -108,8 +108,8 @@ export default function PaywallRegistrationGate({
       : null;
 
   const handleExportBackup = () => {
-    const filename = exportLocalBackupJson();
-    setBackupNotice(`Backup locale esportato: ${filename}`);
+    const filename = exportLocalBackupPdf();
+    setBackupNotice(`Backup PDF esportato: ${filename}`);
   };
 
   const handleManualVerify = async () => {
@@ -165,7 +165,7 @@ export default function PaywallRegistrationGate({
           <span>I tuoi dati locali sono al sicuro</span>
         </span>
         <p className="font-body-sm text-[12px] text-text-muted leading-snug">
-          Puoi sempre scaricare una copia completa in formato <strong>.json</strong> di tutti i
+          Puoi sempre scaricare una copia completa in formato <strong>PDF</strong> di tutti i
           preventivi, interventi e impostazioni salvati sul dispositivo.
         </p>
       </div>
@@ -199,14 +199,14 @@ export default function PaywallRegistrationGate({
           </SafeTargetButton>
         )}
 
-        {/* Pulsante esportazione backup JSON sempre disponibile */}
+        {/* Pulsante esportazione backup PDF sempre disponibile */}
         <button
           type="button"
           onClick={handleExportBackup}
           className="w-full h-11 rounded-2xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center gap-2 transition-colors cursor-pointer"
         >
           <span className="material-symbols-outlined text-lg text-primary">download</span>
-          <span>Esporta Backup Dati (.json)</span>
+          <span>Esporta Backup Dati</span>
         </button>
 
         {onVerifyAccess && (

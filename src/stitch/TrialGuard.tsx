@@ -352,7 +352,7 @@ export function PaywallModal() {
               ? trial.daysRemaining === 1
                 ? "Hai ancora 1 giorno di prova gratuito, ma puoi bloccare il prezzo promozionale adesso."
                 : `Hai ancora ${trial.daysRemaining} giorni di prova gratuiti, ma puoi bloccare il prezzo promozionale adesso.`
-              : "I 14 giorni di prova per questo dispositivo sono terminati. I tuoi preventivi salvati restano al sicuro e consultabili in sola lettura. Per continuare a creare preventivi e gestire i tuoi cantieri, scegli il tuo piano:"}
+              : "I 30 giorni di prova per questo dispositivo sono terminati. I tuoi preventivi salvati restano al sicuro e consultabili in sola lettura. Per continuare a creare preventivi e gestire i tuoi cantieri, scegli il tuo piano:"}
           </p>
         </div>
 

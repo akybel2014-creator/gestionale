@@ -683,6 +683,27 @@ export function buildWhatsAppMessage(chat: PocketChat): string {
   return lines.join("\n");
 }
 
+export function buildSmsMessage(chat: PocketChat): string {
+  const { vatOption, bonusOption, vatAmount, total, detrazioneAmount, netAfterBonus } =
+    calculateTotals(chat.amount, chat.vatOptionId, chat.bonusOptionId);
+  const clientLabel = (chat.clientName || "").trim() || "Cliente";
+
+  const lines = [
+    `Ciao ${clientLabel}, ecco il preventivo per: ${chat.description}.`,
+    `Imponibile: ${formatEuro(chat.amount)} - ${vatOption.label}: ${formatEuro(vatAmount)}`,
+  ];
+
+  if (bonusOption.rate > 0) {
+    lines.push(
+      `Detrazione ${bonusOption.shortLabel}: risparmio stimato ${formatEuro(detrazioneAmount)} (costo netto ${formatEuro(netAfterBonus)}).`
+    );
+  }
+
+  lines.push(`Totale: ${formatEuro(total)}.`);
+  lines.push("Resto a disposizione per confermare l'intervento.");
+  return lines.join("\n");
+}
+
 export interface ItalianPhoneValidation {
   isValid: boolean;
   formattedPhone: string;
@@ -690,10 +711,13 @@ export interface ItalianPhoneValidation {
 }
 
 export function formatItalianWhatsAppPhone(phone: string): ItalianPhoneValidation {
-  let digits = (phone || "").replace(/\D/g, "");
+  const raw = (phone || "").trim();
+  const hasExplicitPlus39 = raw.startsWith("+39");
+  let digits = raw.replace(/\D/g, "");
+
   if (digits.startsWith("0039")) {
     digits = digits.slice(4);
-  } else if (digits.startsWith("39") && digits.length > 11) {
+  } else if (digits.startsWith("39") && (hasExplicitPlus39 || digits.length >= 11)) {
     digits = digits.slice(2);
   }
 
@@ -718,4 +742,13 @@ export function buildWhatsAppUrl(phone: string, message: string): string {
     return `https://wa.me/${formattedPhone}?text=${encodeURIComponent(message)}`;
   }
   return `https://wa.me/?text=${encodeURIComponent(message)}`;
+}
+
+export function buildSmsUrl(phone: string, message: string): string {
+  const { isValid, formattedPhone } = formatItalianWhatsAppPhone(phone);
+  const encodedBody = encodeURIComponent(message);
+  if (isValid) {
+    return `sms:+${formattedPhone}?body=${encodedBody}`;
+  }
+  return `sms:?body=${encodedBody}`;
 }

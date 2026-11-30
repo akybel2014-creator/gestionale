@@ -3,7 +3,10 @@ import { Link } from "react-router-dom";
 import { LogOut } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import Logo from "@/components/Logo";
-
+import {
+  getLocalProfilo,
+  setLocalAuthSession,
+} from "@/services/gestionaleAccessAndSync";
 
 type ActiveTab = "dashboard" | "preventivo" | "whatsapp" | "listini" | "none";
 
@@ -29,7 +32,7 @@ function WhatsAppIcon({ className = "w-6 h-6" }: { className?: string }) {
 
 export default function StitchShell({
   activeTab,
-  showFourTabs = false,
+  showFourTabs = true,
   children,
 }: StitchShellProps) {
   const { user, azienda, logout } = useAuth() as {
@@ -38,9 +41,18 @@ export default function StitchShell({
     logout?: () => Promise<void>;
   };
 
-  const displayName = azienda?.nome || user?.name || user?.email?.split("@")[0] || "Artigiano";
+  const localProfilo = getLocalProfilo();
+  const displayName =
+    azienda?.nome ||
+    user?.name ||
+    localProfilo?.ragioneSociale ||
+    localProfilo?.nomeCompleto ||
+    user?.email?.split("@")[0] ||
+    localProfilo?.email?.split("@")[0] ||
+    "Artigiano";
 
   const handleLogout = async () => {
+    setLocalAuthSession(false);
     if (typeof logout === "function") {
       await logout();
     }
@@ -49,10 +61,68 @@ export default function StitchShell({
   return (
     <div className="stitch-app bg-surface font-body-md text-on-surface flex flex-col min-h-screen w-full overflow-x-clip">
       <header className="fixed top-0 inset-x-0 z-50 bg-primary-container/95 backdrop-blur-xl pt-safe shadow-[0_1px_8px_rgba(0,0,0,0.08)]">
-        <div className="w-full max-w-5xl mx-auto h-16 px-4 sm:px-6 flex items-center justify-between gap-2">
+        <div className="w-full max-w-5xl lg:max-w-7xl mx-auto h-16 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-2 lg:gap-6">
           <Link to="/" className="flex items-center shrink-0">
             <Logo size={32} className="[&>span]:text-lg sm:[&>span]:text-xl" />
           </Link>
+
+          {/* Navigazione desktop (>= 1024px) integrata nell'header scuro */}
+          <nav
+            aria-label="Navigazione gestionale desktop"
+            className="hidden lg:flex items-center gap-1.5"
+          >
+            <Link
+              to="/"
+              aria-current={activeTab === "dashboard" ? "page" : undefined}
+              className={`h-10 px-3.5 rounded-xl font-label-md text-label-md font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === "dashboard"
+                  ? "text-on-primary bg-primary shadow-sm"
+                  : "text-on-primary-container hover:text-on-primary hover:bg-white/10"
+              }`}
+            >
+              <span className="material-symbols-outlined text-lg">dashboard</span>
+              <span>Dashboard</span>
+            </Link>
+            <Link
+              to="/preventivo"
+              aria-current={activeTab === "preventivo" ? "page" : undefined}
+              className={`h-10 px-3.5 rounded-xl font-label-md text-label-md font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === "preventivo"
+                  ? "text-on-primary bg-primary shadow-sm"
+                  : "text-on-primary-container hover:text-on-primary hover:bg-white/10"
+              }`}
+            >
+              <span className="material-symbols-outlined text-lg">post_add</span>
+              <span>Preventivo</span>
+            </Link>
+            <Link
+              to="/whatsapp"
+              aria-current={activeTab === "whatsapp" ? "page" : undefined}
+              className={`h-10 px-3.5 rounded-xl font-label-md text-label-md font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                activeTab === "whatsapp"
+                  ? "text-[#25D366] bg-primary shadow-sm"
+                  : "text-[#25D366] hover:bg-white/10"
+              }`}
+            >
+              <WhatsAppIcon className="w-4 h-4 shrink-0" />
+              <span>WhatsApp</span>
+            </Link>
+            {showFourTabs && (
+              <Link
+                to="/listini-iva"
+                aria-current={activeTab === "listini" ? "page" : undefined}
+                className={`h-10 px-3.5 rounded-xl font-label-md text-label-md font-semibold flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 ${
+                  activeTab === "listini"
+                    ? "text-on-primary bg-primary shadow-sm"
+                    : "text-on-primary-container hover:text-on-primary hover:bg-white/10"
+                }`}
+              >
+                <span className="material-symbols-outlined text-lg">tune</span>
+                <span>Listini &amp; IVA</span>
+              </Link>
+            )}
+          </nav>
+
           <div className="flex items-center gap-2 min-w-0">
             <Link
               to="/whatsapp"
@@ -83,22 +153,17 @@ export default function StitchShell({
             </button>
           </div>
         </div>
-        <div className="w-full max-w-5xl mx-auto px-4 sm:px-6 pb-2 flex items-center justify-end gap-2">
-          <span
-            id="launch-pro-header-badge"
-            className="shrink-0 flex items-center gap-1.5 px-3 py-1 rounded-full bg-white/12 text-on-primary font-label-sm text-[11px] font-semibold border border-white/15"
-          >
-            <span>🚀 Versione Pro Attiva · Accesso Gratuito di Lancio</span>
-          </span>
-        </div>
       </header>
 
-      <main className="flex flex-col relative w-full max-w-5xl mx-auto pt-28 pb-28 px-4 sm:px-6 bg-surface flex-1">
+      {/* Area principale: compatta su mobile, più ampia su PC (>= 1024px) */}
+      <main className="flex flex-col relative w-full max-w-5xl lg:max-w-7xl mx-auto pt-20 pb-28 lg:pb-12 px-4 sm:px-6 lg:px-8 bg-surface flex-1">
         {children}
       </main>
 
+      {/* Barra inferiore fissa mantenuta su smartphone / tablet (< 1024px) */}
       <nav
-        className="fixed bottom-0 inset-x-0 z-50 pb-safe bg-primary-container/95 backdrop-blur-xl shadow-[0_-2px_12px_rgba(0,0,0,0.12)]"
+        aria-label="Navigazione gestionale mobile"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-50 pb-safe bg-primary-container/95 backdrop-blur-xl shadow-[0_-2px_12px_rgba(0,0,0,0.12)]"
         data-active-classes="text-on-primary bg-primary"
       >
         {showFourTabs ? (
@@ -146,7 +211,8 @@ export default function StitchShell({
             </Link>
             <Link
               to="/listini-iva"
-              className={`flex flex-col items-center justify-center gap-0.5 min-w-[64px] h-12 rounded-xl transition-all duration-150 relative ${
+              aria-current={activeTab === "listini" ? "page" : undefined}
+              className={`flex flex-col items-center justify-center gap-0.5 min-w-[64px] px-2 h-12 rounded-xl transition-all duration-150 relative ${
                 activeTab === "listini"
                   ? "text-on-primary bg-primary"
                   : "text-on-primary-container hover:text-on-primary"
@@ -154,7 +220,7 @@ export default function StitchShell({
               data-path="listini-iva"
             >
               <span className="material-symbols-outlined text-2xl">tune</span>
-              <span className="font-label-sm text-label-sm">Listini &amp; IVA</span>
+              <span className="font-label-sm text-label-sm whitespace-nowrap">Listini &amp; IVA</span>
             </Link>
           </div>
         ) : (
