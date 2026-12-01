@@ -272,6 +272,15 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
       return;
     }
 
+    if (resource === "device_trials") {
+      if (!deviceId) {
+        res.status(400).json({ ok: false, code: "MISSING_DEVICE_ID", error: "Parametro 'deviceId' mancante." });
+        return;
+      }
+      res.json({ ok: true, resource, item: memTrials.get(deviceId) || null });
+      return;
+    }
+
     res.status(400).json({ ok: false, code: "INVALID_RESOURCE", error: "Risorsa non valida." });
     return;
   }
@@ -328,9 +337,12 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
         memCredentials.set(email, { userId: newId, email, passwordHash: hashNodePassword(password) });
         const access = evaluateDevAccess({ userId: newId, deviceId, profiloId: newId, autoRegister: Boolean(deviceId) });
         const sessionToken = signDevToken(newId, email, sessionSecret);
+        const isSecure = req.secure || req.headers["x-forwarded-proto"] === "https";
         res.cookie("gestionale_session", sessionToken, {
           httpOnly: true,
-          sameSite: "lax",
+          sameSite: isSecure ? "none" : "lax",
+          secure: isSecure,
+          ...(isSecure ? { partitioned: true } : {}),
           path: "/",
           maxAge: SESSION_TTL_MS,
         });
@@ -347,9 +359,12 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
         const profiloRow = memProfili.get(cred.userId) ?? null;
         const access = evaluateDevAccess({ userId: cred.userId, deviceId, profiloId: cred.userId, autoRegister: false });
         const sessionToken = signDevToken(cred.userId, email, sessionSecret);
+        const isSecure = req.secure || req.headers["x-forwarded-proto"] === "https";
         res.cookie("gestionale_session", sessionToken, {
           httpOnly: true,
-          sameSite: "lax",
+          sameSite: isSecure ? "none" : "lax",
+          secure: isSecure,
+          ...(isSecure ? { partitioned: true } : {}),
           path: "/",
           maxAge: SESSION_TTL_MS,
         });
@@ -367,6 +382,16 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
         resource,
         ...evaluateDevAccess({ userId, deviceId, profiloId, autoRegister: Boolean(deviceId) }),
       });
+      return;
+    }
+
+    if (resource === "device_trials") {
+      if (!deviceId) {
+        res.status(400).json({ ok: false, code: "MISSING_DEVICE_ID", error: "Parametro 'deviceId' mancante." });
+        return;
+      }
+      const access = evaluateDevAccess({ userId, deviceId, profiloId, autoRegister: true });
+      res.json({ ok: true, resource, item: access.trial });
       return;
     }
 
