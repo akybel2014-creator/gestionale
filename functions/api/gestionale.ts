@@ -464,14 +464,23 @@ const UNSUPPORTED_NEON_HTTP_PARAMS = new Set([
 
 function normalizeNeonDatabaseUrl(rawUrl: string): string {
   let cleaned = rawUrl.trim();
-  if (/^psql\s+/i.test(cleaned)) {
-    cleaned = cleaned.replace(/^psql\s+/i, "").trim();
-  }
-  if (
-    (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
-    (cleaned.startsWith('"') && cleaned.endsWith('"'))
-  ) {
-    cleaned = cleaned.slice(1, -1).trim();
+
+  // Gestisce eventuale copia-incolla con prefissi env (`DATABASE_URL=...`), `psql ...` o apici multipli
+  for (let i = 0; i < 4; i += 1) {
+    cleaned = cleaned.trim();
+    if (/^[A-Z0-9_]+\s*=\s*/i.test(cleaned) && !/^postgres(?:ql)?:/i.test(cleaned)) {
+      cleaned = cleaned.replace(/^[A-Z0-9_]+\s*=\s*/i, "").trim();
+    }
+    if (/^psql\s+/i.test(cleaned)) {
+      cleaned = cleaned.replace(/^psql\s+/i, "").trim();
+    }
+    if (
+      (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+      (cleaned.startsWith('"') && cleaned.endsWith('"')) ||
+      (cleaned.startsWith("`") && cleaned.endsWith("`"))
+    ) {
+      cleaned = cleaned.slice(1, -1).trim();
+    }
   }
 
   const schemeMatch = cleaned.match(/^(postgres(?:ql)?):\/\//i);
@@ -498,11 +507,65 @@ function normalizeNeonDatabaseUrl(rawUrl: string): string {
     }
   }
 
-  if (!parsed.searchParams.has("sslmode")) {
+  const hasSslMode = Array.from(parsed.searchParams.keys()).some(
+    (key) => key.toLowerCase() === "sslmode"
+  );
+  if (!hasSslMode) {
     parsed.searchParams.set("sslmode", "require");
   }
 
   return `postgresql:${parsed.href.slice(parsed.protocol.length)}`;
+}
+
+function redactSecretsFromErrorText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  return trimmed
+    .replace(/postgres(?:ql)?:\/\/[^\s'"`]+/gi, "postgresql://[REDACTED]")
+    .replace(/Bearer\s+[A-Za-z0-9\-._~+/]+=*/gi, "Bearer [REDACTED]")
+    .slice(0, 500);
+}
+
+function formatSafeNeonError(err: unknown): {
+  name: string;
+  code?: string;
+  message: string;
+  detail?: string;
+  hint?: string;
+} {
+  const errObj = err && typeof err === "object" ? (err as Record<string, unknown>) : null;
+  const sourceObj =
+    errObj?.sourceError && typeof errObj.sourceError === "object"
+      ? (errObj.sourceError as Record<string, unknown>)
+      : null;
+
+  const rawName =
+    err instanceof Error
+      ? err.name
+      : typeof errObj?.name === "string"
+        ? errObj.name
+        : "Error";
+  const rawMessage =
+    err instanceof Error
+      ? err.message
+      : typeof errObj?.message === "string"
+        ? errObj.message
+        : String(err);
+
+  const code =
+    redactSecretsFromErrorText(errObj?.code) ?? redactSecretsFromErrorText(sourceObj?.code);
+  const detail = redactSecretsFromErrorText(errObj?.detail);
+  const hint = redactSecretsFromErrorText(errObj?.hint);
+  const message = redactSecretsFromErrorText(rawMessage) || "Errore sconosciuto Neon";
+
+  return {
+    name: redactSecretsFromErrorText(rawName) || "Error",
+    ...(code ? { code } : {}),
+    message,
+    ...(detail ? { detail } : {}),
+    ...(hint ? { hint } : {}),
+  };
 }
 
 async function ensureCredentialsTable(sql: NeonQueryFunction<false, false>): Promise<void> {
@@ -785,20 +848,13 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     }
     return await handlePost(request, sql, authSecret, ssoSecret);
   } catch (err) {
-    const errObj = err && typeof err === "object" ? (err as Record<string, unknown>) : null;
-    console.error("[api/gestionale] Errore query Neon:", {
-      name: err instanceof Error ? err.name : typeof err,
-      message: err instanceof Error ? err.message : String(err),
-      code: errObj?.code,
-      detail: errObj?.detail,
-      hint: errObj?.hint,
-      table: errObj?.table,
-      routine: errObj?.routine,
-    });
+    const safeError = formatSafeNeonError(err);
+    console.error(`[api/gestionale] Errore query Neon: ${JSON.stringify(safeError)}`);
     return jsonResponse(request, 502, {
       ok: false,
       code: "DATABASE_ERROR",
       error: "Errore temporaneo nella comunicazione con il database Neon.",
+      details: safeError,
     });
   }
 }
