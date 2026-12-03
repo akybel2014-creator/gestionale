@@ -120,11 +120,42 @@ const ACCESS_CACHE_KEY = "casalavoro_neon_access_cache_v1";
 const SYNC_META_KEY = "casalavoro_sync_meta_v1";
 const LOCAL_SESSION_KEY = "casalavoro_local_auth_session_v1";
 const LOCAL_VERIFIER_KEY = "casalavoro_local_pwd_verifier_v1";
+const SESSION_TOKEN_KEY = "casalavoro_gestionale_session_token_v1";
+export const SHOW_PWA_INSTALL_KEY = "casalavoro_show_pwa_install_prompt_v1";
 
 export const ACCESS_SYNC_EVENT = "casalavoro-access-sync-updated";
 
-// Token di sessione tenuto esclusivamente in memoria JavaScript (mai in localStorage/sessionStorage)
-let inMemorySessionToken: string | null = null;
+function getSessionToken(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    return window.sessionStorage.getItem(SESSION_TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function persistSessionToken(token: string | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (token) {
+      window.sessionStorage.setItem(SESSION_TOKEN_KEY, token);
+    } else {
+      window.sessionStorage.removeItem(SESSION_TOKEN_KEY);
+    }
+  } catch {
+    // Ignora errori storage in navigazione privata restrittiva
+  }
+}
+
+export function markPostRegistrationInstallEligible(): void {
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(SHOW_PWA_INSTALL_KEY, "1");
+    emitAccessSyncUpdate();
+  } catch {
+    // Ignora errori storage
+  }
+}
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -759,13 +790,14 @@ async function callGestionaleApi<T>(
     "Content-Type": "application/json",
     "X-Requested-With": "XMLHttpRequest",
   };
-  if (inMemorySessionToken) {
-    headers.Authorization = `Bearer ${inMemorySessionToken}`;
+  const sessionToken = getSessionToken();
+  if (sessionToken) {
+    headers.Authorization = `Bearer ${sessionToken}`;
   }
 
   const response = await fetch(url.toString(), {
     method,
-    credentials: "same-origin",
+    credentials: "include",
     headers,
     body: method === "POST" ? JSON.stringify(options.body || {}) : undefined,
   });
@@ -1324,7 +1356,7 @@ export function setLocalAuthSession(active: boolean): void {
     if (active) {
       localStorage.setItem(LOCAL_SESSION_KEY, "1");
     } else {
-      inMemorySessionToken = null;
+      persistSessionToken(null);
       localStorage.removeItem(LOCAL_SESSION_KEY);
     }
     emitAccessSyncUpdate();
@@ -1440,7 +1472,7 @@ export async function registerOrAccessLocalFirstOnDemand(options: {
       });
 
       if (res.sessionToken) {
-        inMemorySessionToken = res.sessionToken;
+        persistSessionToken(res.sessionToken);
       }
 
       const serverProfilo = mapServerProfilo(res.item) ?? {
@@ -1456,6 +1488,7 @@ export async function registerOrAccessLocalFirstOnDemand(options: {
       saveLocalProfilo(serverProfilo);
       await persistOfflineVerifier(cleanEmail, rawPassword);
       setLocalAuthSession(true);
+      markPostRegistrationInstallEligible();
 
       if (res.access?.accessState) {
         safeWriteJson(ACCESS_CACHE_KEY, {
@@ -1547,6 +1580,7 @@ export async function registerOrAccessLocalFirstOnDemand(options: {
   saveLocalProfilo(profilo);
   await persistOfflineVerifier(cleanEmail, rawPassword);
   setLocalAuthSession(true);
+  markPostRegistrationInstallEligible();
 
   return {
     ok: true,
@@ -1556,6 +1590,112 @@ export async function registerOrAccessLocalFirstOnDemand(options: {
       ? "Account salvato in locale (modalità offline attiva)."
       : "Account attivato in modalità locale sul dispositivo.",
   };
+}
+
+export function extractSsoTokenFromLocation(): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const hash = window.location.hash || "";
+    if (hash.startsWith("#")) {
+      const hashParams = new URLSearchParams(hash.slice(1));
+      const hashToken = hashParams.get("sso");
+      if (hashToken && hashToken.trim()) {
+        return hashToken.trim();
+      }
+    }
+    const searchParams = new URLSearchParams(window.location.search || "");
+    const queryToken = searchParams.get("sso");
+    return queryToken && queryToken.trim() ? queryToken.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function consumeSsoHandoffFromUrl(): Promise<{
+  ok: boolean;
+  profilo?: LocalProfilo | null;
+  error?: string;
+}> {
+  if (typeof window === "undefined") return { ok: false };
+  const ssoToken = extractSsoTokenFromLocation();
+  if (!ssoToken) return { ok: false };
+
+  // Rimuove il token dall'URL subito dopo la lettura per pulizia e sicurezza
+  try {
+    const url = new URL(window.location.href);
+    if (url.hash) {
+      const hashParams = new URLSearchParams(url.hash.slice(1));
+      hashParams.delete("sso");
+      const nextHash = hashParams.toString();
+      url.hash = nextHash ? `#${nextHash}` : "";
+    }
+    if (url.searchParams.has("sso")) {
+      url.searchParams.delete("sso");
+    }
+    window.history.replaceState(null, "", url.pathname + url.search + url.hash);
+  } catch {
+    // Ignora eventuali errori history.replaceState
+  }
+
+  const deviceId = getOrCreateDeviceId();
+
+  try {
+    const res = await callGestionaleApi<{
+      item?: Record<string, unknown> | null;
+      sessionToken?: string | null;
+      access?: {
+        accessState?: AccessState;
+        canUseCloud?: boolean;
+        canUseAdvanced?: boolean;
+        daysRemaining?: number;
+        trial?: { expires_at?: string } | null;
+        reason?: string;
+      };
+    }>("POST", {
+      body: {
+        resource: "auth",
+        deviceId,
+        payload: {
+          action: "sso_exchange",
+          ssoToken,
+        },
+      },
+    });
+
+    if (res.sessionToken) {
+      persistSessionToken(res.sessionToken);
+    }
+
+    const serverProfilo = mapServerProfilo(res.item);
+    if (serverProfilo) {
+      saveLocalProfilo(serverProfilo);
+    }
+
+    setLocalAuthSession(true);
+    markPostRegistrationInstallEligible();
+
+    if (res.access?.accessState) {
+      safeWriteJson(ACCESS_CACHE_KEY, {
+        ok: true,
+        source: "neon",
+        deviceId,
+        accessState: res.access.accessState,
+        canUseCloud: Boolean(res.access.canUseCloud),
+        canUseAdvanced: Boolean(res.access.canUseAdvanced),
+        daysRemaining: Number(res.access.daysRemaining) || 0,
+        expiresAt: res.access.trial?.expires_at ?? null,
+        profilo: serverProfilo ?? getLocalProfilo(),
+        message: res.access.reason || "Accesso SSO verificato.",
+      });
+    }
+
+    emitAccessSyncUpdate();
+    return { ok: true, profilo: serverProfilo ?? getLocalProfilo() };
+  } catch (err) {
+    const msg =
+      err instanceof Error ? err.message : "Impossibile completare l'accesso automatico SSO.";
+    return { ok: false, error: msg };
+  }
 }
 
 

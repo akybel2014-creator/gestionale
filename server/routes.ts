@@ -1,4 +1,5 @@
 import express from "express";
+import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import multer from "multer";
@@ -259,6 +260,40 @@ apiRouter.post("/auth/reset-password", (req, res) => {
 function cryptoRandomToken(): string {
   return newId() + newId();
 }
+
+function signSsoHandoffToken(payload: Record<string, unknown>, secret: string): string {
+  const payloadB64 = Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
+  const sigB64 = crypto.createHmac("sha256", secret).update(payloadB64).digest("base64url");
+  return `${payloadB64}.${sigB64}`;
+}
+
+apiRouter.post("/auth/sso-token", requireAuth, (req: AuthedRequest, res) => {
+  const u = req.user!;
+  const az = aziendaForUser(u.id);
+  const ssoSecret =
+    process.env.SSO_SHARED_SECRET?.trim() ||
+    process.env.GESTIONALE_SESSION_SECRET?.trim() ||
+    JWT_SECRET;
+
+  const ssoToken = signSsoHandoffToken(
+    {
+      type: "sso_handoff",
+      jti: newId(),
+      sub: u.id,
+      email: u.email,
+      name: u.name,
+      role: u.role,
+      ragione_sociale: az?.nome || u.name,
+      partita_iva: az?.piva || null,
+      telefono: az?.telefono || u.telefono || null,
+      piano_stato: az?.plan === "pro" ? "active" : "trial",
+      exp: Date.now() + 120 * 1000,
+    },
+    ssoSecret
+  );
+
+  res.json({ ok: true, ssoToken, expiresInSec: 120 });
+});
 
 // ---------- AZIENDE & GALLERY ----------
 

@@ -10,43 +10,15 @@ export default defineConfig({
     tailwindcss(),
     VitePWA({
       registerType: "autoUpdate",
-      includeAssets: ["favicon.ico", "favicon.svg", "apple-touch-icon.png"],
-      manifest: {
-        id: "/",
-        name: "CasaLavoroPRO",
-        short_name: "CasaLavoro",
-        description:
-          "Gestionale mobile preventivi per artigiani e imprese con calcolo IVA, bonus edilizi, PDF e invio WhatsApp.",
-        theme_color: "#0B132B",
-        background_color: "#0B132B",
-        display: "standalone",
-        start_url: "/",
-        scope: "/",
-        icons: [
-          {
-            src: "/pwa-192x192.png",
-            sizes: "192x192",
-            type: "image/png",
-            purpose: "any",
-          },
-          {
-            src: "/pwa-512x512.png",
-            sizes: "512x512",
-            type: "image/png",
-            purpose: "any",
-          },
-          {
-            src: "/pwa-maskable-512x512.png",
-            sizes: "512x512",
-            type: "image/png",
-            purpose: "maskable",
-          },
-        ],
-      },
+      injectRegister: false,
+      manifestFilename: "manifest.json",
+      manifest: false,
+      includeAssets: ["favicon.ico", "favicon.svg", "apple-touch-icon.png", "manifest.json"],
       workbox: {
         globPatterns: ["**/*.{js,css,html,ico,png,svg,webp,woff2}"],
         globIgnores: ["assets/aistudio/**"],
         maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
+        navigateFallbackDenylist: [/^\/api\//],
         cleanupOutdatedCaches: true,
         clientsClaim: true,
         skipWaiting: true,
@@ -82,7 +54,7 @@ export default defineConfig({
         ],
       },
       devOptions: {
-        enabled: false,
+        enabled: true,
         type: "module",
       },
     }),

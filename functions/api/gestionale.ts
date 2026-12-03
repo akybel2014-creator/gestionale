@@ -7,6 +7,7 @@ import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
 export interface GestionaleEnv {
   NEON_GESTIONALE_DATABASE_URL?: string;
   GESTIONALE_SESSION_SECRET?: string;
+  SSO_SHARED_SECRET?: string;
   JWT_SECRET?: string;
 }
 
@@ -64,6 +65,7 @@ function isAllowedOrigin(origin: string): boolean {
     if (parsed.protocol !== "https:") return false;
     return (
       parsed.hostname.endsWith(".casalavoropro.pages.dev") ||
+      parsed.hostname.endsWith(".workers.dev") ||
       parsed.hostname.endsWith(".run.app")
     );
   } catch {
@@ -83,6 +85,7 @@ function buildSecurityHeaders(request: Request): Headers {
   if (origin && isAllowedOrigin(origin)) {
     headers.set("Access-Control-Allow-Origin", origin);
     headers.set("Vary", "Origin");
+    headers.set("Access-Control-Allow-Credentials", "true");
     headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     headers.set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
   }
@@ -110,7 +113,8 @@ function jsonResponse(
 
 function buildSessionCookieHeader(request: Request, token: string): string {
   const isHttps = request.url.startsWith("https://");
-  return `gestionale_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}${isHttps ? "; Secure" : ""}`;
+  const sameSite = isHttps ? "None; Secure" : "Lax";
+  return `gestionale_session=${encodeURIComponent(token)}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`;
 }
 
 function readSessionCookie(request: Request): string {
@@ -395,6 +399,58 @@ async function verifySessionToken(
   }
 }
 
+async function verifySsoHandoffToken(
+  token: string,
+  secret: string
+): Promise<{
+  sub: string;
+  email: string;
+  name: string | null;
+  ragione_sociale: string | null;
+  partita_iva: string | null;
+  telefono: string | null;
+  role: "azienda" | "privato";
+} | null> {
+  if (!secret || !token) return null;
+  const dotIdx = token.indexOf(".");
+  if (dotIdx <= 0) return null;
+  const payloadB64 = token.slice(0, dotIdx);
+  const sigB64 = token.slice(dotIdx + 1);
+  try {
+    const hmacKey = await crypto.subtle.importKey(
+      "raw",
+      new TextEncoder().encode(secret),
+      { name: "HMAC", hash: "SHA-256" },
+      false,
+      ["verify"]
+    );
+    const valid = await crypto.subtle.verify(
+      "HMAC",
+      hmacKey,
+      base64UrlToBytes(sigB64),
+      new TextEncoder().encode(payloadB64)
+    );
+    if (!valid) return null;
+    const parsed = JSON.parse(new TextDecoder().decode(base64UrlToBytes(payloadB64))) as Record<string, unknown>;
+    if (parsed.type !== "sso_handoff" || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
+      return null;
+    }
+    const email = normalizeOptionalString(parsed.email, 254)?.toLowerCase() || "";
+    if (!email || !email.includes("@")) return null;
+    return {
+      sub: String(parsed.sub || ""),
+      email,
+      name: normalizeOptionalString(parsed.name, 160),
+      ragione_sociale: normalizeOptionalString(parsed.ragione_sociale, 200),
+      partita_iva: normalizeOptionalString(parsed.partita_iva, 32),
+      telefono: normalizeOptionalString(parsed.telefono, 40),
+      role: parsed.role === "privato" ? "privato" : "azienda",
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function ensureCredentialsTable(sql: NeonQueryFunction<false, false>): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS gestionale_credentials (
@@ -460,13 +516,14 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
   }
 
   const authSecret = env.GESTIONALE_SESSION_SECRET?.trim() || env.JWT_SECRET?.trim() || "";
+  const ssoSecret = env.SSO_SHARED_SECRET?.trim() || authSecret;
   const sql = neon(dbUrl);
 
   try {
     if (request.method === "GET") {
       return await handleGet(request, sql, authSecret);
     }
-    return await handlePost(request, sql, authSecret);
+    return await handlePost(request, sql, authSecret, ssoSecret);
   } catch (err) {
     console.error("[api/gestionale] Errore query Neon:", err);
     return jsonResponse(request, 502, {
@@ -922,7 +979,8 @@ async function handleGet(
 async function handlePost(
   request: Request,
   sql: NeonQueryFunction<false, false>,
-  authSecret: string
+  authSecret: string,
+  ssoSecret: string
 ): Promise<Response> {
   const contentType = request.headers.get("Content-Type") || "";
   if (!contentType.toLowerCase().includes("application/json")) {
@@ -1009,6 +1067,91 @@ async function handlePost(
   switch (resource) {
     case "auth": {
       const action = String(data?.action || "").trim();
+
+      if (action === "sso_exchange") {
+        const ssoToken = typeof data?.ssoToken === "string" ? data.ssoToken.trim() : "";
+        const claims = await verifySsoHandoffToken(ssoToken, ssoSecret);
+        if (!claims) {
+          return jsonResponse(request, 401, {
+            ok: false,
+            code: "INVALID_SSO_TOKEN",
+            error: "Token di accesso rapido scaduto o non valido. Effettua il login.",
+          });
+        }
+
+        const existingProfiloRows = await sql`
+          SELECT id FROM profili WHERE LOWER(email) = ${claims.email} LIMIT 1
+        `;
+        const targetUserId = isUuid(existingProfiloRows[0]?.id)
+          ? String(existingProfiloRows[0].id)
+          : isUuid(claims.sub)
+            ? claims.sub
+            : crypto.randomUUID();
+
+        const profiloRows = await sql`
+          INSERT INTO profili (
+            id, email, nome_completo, ragione_sociale, partita_iva, telefono, ruolo, piano_stato, created_at, updated_at
+          )
+          VALUES (
+            ${targetUserId}::uuid,
+            ${claims.email},
+            ${claims.name},
+            ${claims.ragione_sociale || claims.name},
+            ${claims.partita_iva},
+            ${claims.telefono},
+            ${claims.role},
+            'trial',
+            NOW(),
+            NOW()
+          )
+          ON CONFLICT (id) DO UPDATE SET
+            email = EXCLUDED.email,
+            nome_completo = COALESCE(EXCLUDED.nome_completo, profili.nome_completo),
+            ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profili.ragione_sociale),
+            partita_iva = COALESCE(EXCLUDED.partita_iva, profili.partita_iva),
+            telefono = COALESCE(EXCLUDED.telefono, profili.telefono),
+            updated_at = NOW()
+          RETURNING
+            id, email, nome_completo, ragione_sociale, partita_iva,
+            telefono, comune, provincia, ruolo, piano_stato,
+            piano_scadenza, created_at, updated_at
+        `;
+
+        if (deviceId) {
+          await sql`
+            INSERT INTO device_trials (device_id, user_id, profilo_id, started_at, expires_at, is_active, created_at, updated_at)
+            VALUES (${deviceId}, ${targetUserId}, ${targetUserId}::uuid, NOW(), NOW() + INTERVAL '30 days', true, NOW(), NOW())
+            ON CONFLICT (device_id) DO UPDATE SET
+              user_id = COALESCE(device_trials.user_id, EXCLUDED.user_id),
+              profilo_id = COALESCE(device_trials.profilo_id, EXCLUDED.profilo_id),
+              updated_at = NOW()
+          `;
+        }
+
+        const access = await evaluateAccessAndPlan(sql, {
+          userId: targetUserId,
+          deviceId,
+          profiloId: targetUserId,
+          autoRegisterDeviceTrial: false,
+        });
+        const sessionToken = authSecret
+          ? await signSessionToken(targetUserId, claims.email, authSecret)
+          : null;
+
+        return jsonResponse(
+          request,
+          200,
+          {
+            ok: true,
+            resource,
+            item: profiloRows[0],
+            access,
+            sessionToken,
+          },
+          sessionToken ? { "Set-Cookie": buildSessionCookieHeader(request, sessionToken) } : undefined
+        );
+      }
+
       const rawEmail = normalizeOptionalString(data?.email, 254)?.toLowerCase() || "";
       const rawPassword = typeof data?.password === "string" ? data.password : "";
 

@@ -218,6 +218,7 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
       env: {
         NEON_GESTIONALE_DATABASE_URL: neonUrl,
         GESTIONALE_SESSION_SECRET: sessionSecret,
+        SSO_SHARED_SECRET: process.env.SSO_SHARED_SECRET?.trim() || sessionSecret,
         JWT_SECRET: sessionSecret,
       },
     });
@@ -299,6 +300,73 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
 
     if (resource === "auth") {
       const action = String(data.action || "").trim();
+
+      if (action === "sso_exchange") {
+        const ssoToken = typeof data.ssoToken === "string" ? data.ssoToken.trim() : "";
+        const ssoSecret = process.env.SSO_SHARED_SECRET?.trim() || sessionSecret;
+        const dotIdx = ssoToken.indexOf(".");
+        if (dotIdx <= 0) {
+          res.status(401).json({ ok: false, code: "INVALID_SSO_TOKEN", error: "Token SSO non valido." });
+          return;
+        }
+        const payloadB64 = ssoToken.slice(0, dotIdx);
+        const sigB64 = ssoToken.slice(dotIdx + 1);
+        const expected = crypto.createHmac("sha256", ssoSecret).update(payloadB64).digest();
+        const provided = Buffer.from(sigB64, "base64url");
+        if (expected.length !== provided.length || !crypto.timingSafeEqual(expected, provided)) {
+          res.status(401).json({ ok: false, code: "INVALID_SSO_TOKEN", error: "Firma SSO non valida." });
+          return;
+        }
+        try {
+          const parsed = JSON.parse(Buffer.from(payloadB64, "base64url").toString("utf8")) as Record<string, unknown>;
+          if (parsed.type !== "sso_handoff" || typeof parsed.exp !== "number" || Date.now() > parsed.exp) {
+            res.status(401).json({ ok: false, code: "EXPIRED_SSO_TOKEN", error: "Token SSO scaduto." });
+            return;
+          }
+          const ssoEmail = String(parsed.email || "").trim().toLowerCase();
+          if (!ssoEmail || !ssoEmail.includes("@")) {
+            res.status(401).json({ ok: false, code: "INVALID_SSO_TOKEN", error: "Email mancante nel token SSO." });
+            return;
+          }
+          const existingCred = memCredentials.get(ssoEmail);
+          const targetId = existingCred?.userId || (isUuid(parsed.sub) ? String(parsed.sub) : crypto.randomUUID());
+          const existingProf = memProfili.get(targetId);
+          const now = nowIso();
+          const profiloRow: LocalProfiloRow = {
+            id: targetId,
+            email: ssoEmail,
+            nome_completo: typeof parsed.name === "string" ? parsed.name : existingProf?.nome_completo || null,
+            ragione_sociale: typeof parsed.ragione_sociale === "string" ? parsed.ragione_sociale : existingProf?.ragione_sociale || null,
+            partita_iva: typeof parsed.partita_iva === "string" ? parsed.partita_iva : existingProf?.partita_iva || null,
+            telefono: typeof parsed.telefono === "string" ? parsed.telefono : existingProf?.telefono || null,
+            comune: existingProf?.comune || null,
+            provincia: existingProf?.provincia || null,
+            ruolo: parsed.role === "privato" ? "privato" : "azienda",
+            piano_stato: existingProf?.piano_stato || "trial",
+            piano_scadenza: existingProf?.piano_scadenza || null,
+            created_at: existingProf?.created_at || now,
+            updated_at: now,
+          };
+          memProfili.set(targetId, profiloRow);
+          const access = evaluateDevAccess({ userId: targetId, deviceId, profiloId: targetId, autoRegister: Boolean(deviceId) });
+          const sessionToken = signDevToken(targetId, ssoEmail, sessionSecret);
+          const isSecure = req.secure || req.headers["x-forwarded-proto"] === "https";
+          res.cookie("gestionale_session", sessionToken, {
+            httpOnly: true,
+            sameSite: isSecure ? "none" : "lax",
+            secure: isSecure,
+            ...(isSecure ? { partitioned: true } : {}),
+            path: "/",
+            maxAge: SESSION_TTL_MS,
+          });
+          res.json({ ok: true, resource, item: profiloRow, access, sessionToken });
+          return;
+        } catch {
+          res.status(401).json({ ok: false, code: "INVALID_SSO_TOKEN", error: "Token SSO malformato." });
+          return;
+        }
+      }
+
       const email = String(data.email || "").trim().toLowerCase();
       const password = typeof data.password === "string" ? data.password : "";
 

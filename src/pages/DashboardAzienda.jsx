@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useParams, useNavigate, Navigate } from "react-router-dom";
 import { toast } from "sonner";
-import { Briefcase, Building2, ShieldCheck, CreditCard, MapPin, Send, Check, Loader2, Siren, ImagePlus, Trash2, Camera, Truck, Megaphone, Zap, ArrowLeft, Plus, Heart, Lock } from "lucide-react";
+import { Briefcase, Building2, ShieldCheck, CreditCard, MapPin, Send, Check, Loader2, Siren, ImagePlus, Trash2, Camera, Truck, Megaphone, Zap, ArrowLeft, Plus, Heart, Lock, FileText } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -102,7 +102,7 @@ function RispondiDialog({ richiesta, onDone }) {
 }
 
 export default function DashboardAzienda() {
-    const { user, azienda, refreshMe } = useAuth();
+    const { user, azienda, refreshMe, openGestionaleWithSso } = useAuth();
     const [mine, setMine] = useState(azienda);
     const [feed, setFeed] = useState(null);
     const [preferiti, setPreferiti] = useState(null);
@@ -322,6 +322,17 @@ export default function DashboardAzienda() {
 
                 {!section && (
                     <div className="mt-8 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4" data-testid="azienda-quick-actions">
+                        <button
+                            type="button"
+                            onClick={() => openGestionaleWithSso("/")}
+                            data-testid="box-apri-gestionale"
+                            style={{ backgroundColor: "#0A0F1C" }}
+                            className="group rounded-2xl border-2 border-brand p-6 sm:p-7 text-left shadow-lg shadow-brand/5 transition-colors hover:bg-brand/10 cursor-pointer"
+                        >
+                            <FileText className="h-8 w-8 text-brand" />
+                            <p className="mt-4 font-display font-bold text-white text-lg sm:text-xl leading-tight">Apri Gestionale Preventivi</p>
+                            <p className="mt-1 text-sm text-slate-300">Accedi subito a preventivi, WhatsApp e pratiche GSE</p>
+                        </button>
                         <HubBox to="/dashboard/nuovo-intervento" testid="box-nuovo-intervento" Icon={Plus} title="Nuovo Intervento" desc="Registra un nuovo lavoro o cantiere" />
                         <HubBox to="/analisi-energetica" testid="box-scansione-ai" Icon={Zap} title="Scansione Energetica AI" desc="Analizza una bolletta" />
                         <HubBox to="/dashboard/cerca-operai" testid="box-cerca-operai" Icon={Megaphone} title="Cerca Operai" desc="Trova personale qualificato per la tua ditta" />

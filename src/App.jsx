@@ -6,6 +6,8 @@ import { AuthProvider, useAuth, dashboardPathFor } from "@/context/AuthContext";
 import { TrialProvider } from "@/stitch/TrialGuard";
 import {
     ACCESS_SYNC_EVENT,
+    consumeSsoHandoffFromUrl,
+    extractSsoTokenFromLocation,
     hasLocalAuthSession,
 } from "@/services/gestionaleAccessAndSync";
 import Header from "@/components/site/Header";
@@ -218,18 +220,34 @@ function PageLoader() {
 function StitchAuthGate({ children }) {
     const { user, loading } = useAuth();
     const [hasLocalSession, setHasLocalSession] = useState(() => hasLocalAuthSession());
+    const [ssoPending, setSsoPending] = useState(() => Boolean(extractSsoTokenFromLocation()));
 
     useEffect(() => {
+        let cancelled = false;
+        if (extractSsoTokenFromLocation()) {
+            setSsoPending(true);
+            consumeSsoHandoffFromUrl().then((res) => {
+                if (cancelled) return;
+                if (res?.ok) {
+                    setHasLocalSession(true);
+                } else if (res?.error) {
+                    toast.error(res.error);
+                }
+                setSsoPending(false);
+            });
+        }
+
         const syncLocal = () => setHasLocalSession(hasLocalAuthSession());
         window.addEventListener(ACCESS_SYNC_EVENT, syncLocal);
         window.addEventListener("storage", syncLocal);
         return () => {
+            cancelled = true;
             window.removeEventListener(ACCESS_SYNC_EVENT, syncLocal);
             window.removeEventListener("storage", syncLocal);
         };
     }, []);
 
-    if (loading && !hasLocalSession) {
+    if (ssoPending || (loading && !hasLocalSession)) {
         return <PageLoader />;
     }
     if (!user && !hasLocalSession) {

@@ -1,8 +1,14 @@
-import React, { useEffect, useState } from "react";
+import React, { useState, useSyncExternalStore } from "react";
 import { Link } from "react-router-dom";
 import { Download, LogOut, X } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
 import Logo from "@/components/Logo";
+import PwaInstallBanner from "@/components/PwaInstallBanner";
+import {
+  getPwaInstallState,
+  subscribePwaInstall,
+  triggerNativePwaInstall,
+} from "@/pwa/installPromptStore";
 import {
   getLocalProfilo,
   setLocalAuthSession,
@@ -42,56 +48,19 @@ export default function StitchShell({
     logout?: () => Promise<void>;
   };
 
-  const [installPromptEvent, setInstallPromptEvent] = useState<any>(null);
-  const [isInstalledApp, setIsInstalledApp] = useState(false);
+  const pwaState = useSyncExternalStore(
+    subscribePwaInstall,
+    getPwaInstallState,
+    getPwaInstallState
+  );
   const [showIosGuide, setShowIosGuide] = useState(false);
 
-  const isIosDevice =
-    typeof navigator !== "undefined" &&
-    /iPad|iPhone|iPod/.test(navigator.userAgent) &&
-    !(window as any).MSStream;
-
-  useEffect(() => {
-    if (typeof window === "undefined") return;
-    const standalone =
-      window.matchMedia?.("(display-mode: standalone)")?.matches ||
-      (navigator as any).standalone === true;
-    if (standalone) {
-      setIsInstalledApp(true);
-    }
-
-    const onBeforeInstall = (e: Event) => {
-      e.preventDefault();
-      setInstallPromptEvent(e);
-    };
-    const onAppInstalled = () => {
-      setIsInstalledApp(true);
-      setInstallPromptEvent(null);
-    };
-
-    window.addEventListener("beforeinstallprompt", onBeforeInstall);
-    window.addEventListener("appinstalled", onAppInstalled);
-    return () => {
-      window.removeEventListener("beforeinstallprompt", onBeforeInstall);
-      window.removeEventListener("appinstalled", onAppInstalled);
-    };
-  }, []);
-
   const handleInstallClick = async () => {
-    if (installPromptEvent && typeof installPromptEvent.prompt === "function") {
-      await installPromptEvent.prompt();
-      try {
-        const choice = await installPromptEvent.userChoice;
-        if (choice?.outcome === "accepted") {
-          setIsInstalledApp(true);
-        }
-      } catch {
-        // Ignora
-      }
-      setInstallPromptEvent(null);
+    if (pwaState.canPromptNatively) {
+      await triggerNativePwaInstall();
       return;
     }
-    if (isIosDevice) {
+    if (pwaState.isIos) {
       setShowIosGuide(true);
     }
   };
@@ -184,7 +153,7 @@ export default function StitchShell({
           </nav>
 
           <div className="flex items-center gap-2 min-w-0">
-            {!isInstalledApp && (installPromptEvent || isIosDevice) && (
+            {!pwaState.isInstalled && (pwaState.canPromptNatively || pwaState.isIos) && (
               <button
                 type="button"
                 id="header-install-pwa-btn"
@@ -236,6 +205,7 @@ export default function StitchShell({
         aria-label="Contenuto principale del gestionale"
         className="flex flex-col relative w-full max-w-5xl lg:max-w-7xl mx-auto pt-20 pb-28 lg:pb-12 px-4 sm:px-6 lg:px-8 bg-surface flex-1"
       >
+        <PwaInstallBanner onShowIosGuide={() => setShowIosGuide(true)} />
         {children}
       </main>
 

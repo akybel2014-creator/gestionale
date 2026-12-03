@@ -32,6 +32,7 @@ async function startServer() {
       if (u.protocol !== "https:") return false;
       return (
         u.hostname.endsWith(".casalavoropro.pages.dev") ||
+        u.hostname.endsWith(".workers.dev") ||
         u.hostname.endsWith(".run.app")
       );
     } catch {

@@ -1,6 +1,11 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, clearStoredTokens, formatApiError, setStoredTokens } from "@/lib/api";
 import { evaluateTrialState, normalizeSubscriptionStatus, saveLocalTrialRecord } from "@/stitch/trialService";
+import {
+    markPostRegistrationInstallEligible,
+    saveLocalProfilo,
+    setLocalAuthSession,
+} from "@/services/gestionaleAccessAndSync";
 
 const AuthCtx = createContext(null);
 
@@ -86,6 +91,20 @@ export function AuthProvider({ children }) {
             name: userObj.name,
         });
 
+        if (userObj.role === "azienda" || aziendaObj) {
+            saveLocalProfilo({
+                id: String(userObj.id),
+                email: userObj.email,
+                nomeCompleto: userObj.name,
+                ragioneSociale: aziendaObj?.nome || userObj.name || null,
+                partitaIva: aziendaObj?.piva || null,
+                telefono: aziendaObj?.telefono || userObj.telefono || null,
+                ruolo: "azienda",
+                pianoStato: aziendaObj?.plan === "pro" ? "active" : "trial",
+            });
+            setLocalAuthSession(true);
+        }
+
         setUser(userObj);
         setAzienda(aziendaObj);
         return { user: userObj, azienda: aziendaObj };
@@ -152,6 +171,7 @@ export function AuthProvider({ children }) {
 
             setStoredTokens(data?.access_token, data?.refresh_token);
             const result = applySessionData(data);
+            markPostRegistrationInstallEligible();
             return { ...result, needsEmailConfirmation: false };
         } catch (err) {
             throw new Error(translateAuthError(formatApiError(err)));
@@ -165,9 +185,37 @@ export function AuthProvider({ children }) {
             /* ignora errori di rete in logout */
         } finally {
             clearStoredTokens();
+            setLocalAuthSession(false);
             setUser(null);
             setAzienda(null);
         }
+    }, []);
+
+    const openGestionaleWithSso = useCallback(async (targetPath = "/") => {
+        const cleanPath = String(targetPath || "/").startsWith("/")
+            ? String(targetPath || "/")
+            : `/${String(targetPath || "/")}`;
+        const rawGestionaleUrl = String(import.meta.env.VITE_GESTIONALE_URL || "")
+            .trim()
+            .replace(/\/+$/, "");
+
+        markPostRegistrationInstallEligible();
+
+        let ssoHash = "";
+        try {
+            const { data } = await api.post("/auth/sso-token");
+            if (data?.ssoToken) {
+                ssoHash = `#sso=${encodeURIComponent(data.ssoToken)}`;
+            }
+        } catch {
+            // Se il token SSO non è disponibile, prosegue comunque verso il gestionale
+        }
+
+        const baseUrl =
+            rawGestionaleUrl && typeof window !== "undefined" && rawGestionaleUrl !== window.location.origin
+                ? rawGestionaleUrl
+                : "";
+        window.location.assign(`${baseUrl}${cleanPath}${ssoHash}`);
     }, []);
 
     const trialStatus = useMemo(
@@ -176,7 +224,19 @@ export function AuthProvider({ children }) {
     );
 
     return (
-        <AuthCtx.Provider value={{ user, azienda, loading, trialStatus, login, register, logout, refreshMe }}>
+        <AuthCtx.Provider
+            value={{
+                user,
+                azienda,
+                loading,
+                trialStatus,
+                login,
+                register,
+                logout,
+                refreshMe,
+                openGestionaleWithSso,
+            }}
+        >
             {children}
         </AuthCtx.Provider>
     );
