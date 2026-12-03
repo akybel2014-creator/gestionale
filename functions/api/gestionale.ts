@@ -6,6 +6,7 @@ import { neon, type NeonQueryFunction } from "@neondatabase/serverless";
  */
 export interface GestionaleEnv {
   NEON_GESTIONALE_DATABASE_URL?: string;
+  DATABASE_URL?: string;
   GESTIONALE_SESSION_SECRET?: string;
   SSO_SHARED_SECRET?: string;
   JWT_SECRET?: string;
@@ -506,17 +507,25 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     });
   }
 
-  const dbUrl = env.NEON_GESTIONALE_DATABASE_URL?.trim();
+  const dbUrl = env.NEON_GESTIONALE_DATABASE_URL?.trim() || env.DATABASE_URL?.trim();
   if (!dbUrl) {
     return jsonResponse(request, 500, {
       ok: false,
       code: "MISSING_DB_CONFIG",
-      error: "Variabile NEON_GESTIONALE_DATABASE_URL non configurata sul server.",
+      error: "Variabile NEON_GESTIONALE_DATABASE_URL (o DATABASE_URL) non configurata sul server.",
     });
   }
 
-  const authSecret = env.GESTIONALE_SESSION_SECRET?.trim() || env.JWT_SECRET?.trim() || "";
-  const ssoSecret = env.SSO_SHARED_SECRET?.trim() || authSecret;
+  const authSecret =
+    env.GESTIONALE_SESSION_SECRET?.trim() ||
+    env.JWT_SECRET?.trim() ||
+    env.SSO_SHARED_SECRET?.trim() ||
+    "";
+  const ssoSecret =
+    env.SSO_SHARED_SECRET?.trim() ||
+    env.GESTIONALE_SESSION_SECRET?.trim() ||
+    env.JWT_SECRET?.trim() ||
+    "";
   const sql = neon(dbUrl);
 
   try {

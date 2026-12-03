@@ -224,11 +224,10 @@ function StitchAuthGate({ children }) {
 
     useEffect(() => {
         let cancelled = false;
-        if (extractSsoTokenFromLocation()) {
-            setSsoPending(true);
+        if (extractSsoTokenFromLocation() || ssoPending) {
             consumeSsoHandoffFromUrl().then((res) => {
                 if (cancelled) return;
-                if (res?.ok) {
+                if (res?.ok || hasLocalAuthSession()) {
                     setHasLocalSession(true);
                 } else if (res?.error) {
                     toast.error(res.error);

@@ -1598,27 +1598,40 @@ export function extractSsoTokenFromLocation(): string | null {
     const hash = window.location.hash || "";
     if (hash.startsWith("#")) {
       const hashParams = new URLSearchParams(hash.slice(1));
-      const hashToken = hashParams.get("sso");
+      const hashToken = hashParams.get("sso") || hashParams.get("sso_token");
       if (hashToken && hashToken.trim()) {
         return hashToken.trim();
       }
     }
     const searchParams = new URLSearchParams(window.location.search || "");
-    const queryToken = searchParams.get("sso");
+    const queryToken = searchParams.get("sso") || searchParams.get("sso_token");
     return queryToken && queryToken.trim() ? queryToken.trim() : null;
   } catch {
     return null;
   }
 }
 
-export async function consumeSsoHandoffFromUrl(): Promise<{
+type SsoHandoffResult = {
   ok: boolean;
   profilo?: LocalProfilo | null;
   error?: string;
-}> {
-  if (typeof window === "undefined") return { ok: false };
+};
+
+let inFlightSsoHandoff: Promise<SsoHandoffResult> | null = null;
+
+export function consumeSsoHandoffFromUrl(): Promise<SsoHandoffResult> {
+  if (inFlightSsoHandoff) {
+    return inFlightSsoHandoff;
+  }
+
+  if (typeof window === "undefined") {
+    return Promise.resolve({ ok: false });
+  }
+
   const ssoToken = extractSsoTokenFromLocation();
-  if (!ssoToken) return { ok: false };
+  if (!ssoToken) {
+    return Promise.resolve({ ok: false });
+  }
 
   // Rimuove il token dall'URL subito dopo la lettura per pulizia e sicurezza
   try {
@@ -1626,12 +1639,12 @@ export async function consumeSsoHandoffFromUrl(): Promise<{
     if (url.hash) {
       const hashParams = new URLSearchParams(url.hash.slice(1));
       hashParams.delete("sso");
+      hashParams.delete("sso_token");
       const nextHash = hashParams.toString();
       url.hash = nextHash ? `#${nextHash}` : "";
     }
-    if (url.searchParams.has("sso")) {
-      url.searchParams.delete("sso");
-    }
+    url.searchParams.delete("sso");
+    url.searchParams.delete("sso_token");
     window.history.replaceState(null, "", url.pathname + url.search + url.hash);
   } catch {
     // Ignora eventuali errori history.replaceState
@@ -1639,63 +1652,69 @@ export async function consumeSsoHandoffFromUrl(): Promise<{
 
   const deviceId = getOrCreateDeviceId();
 
-  try {
-    const res = await callGestionaleApi<{
-      item?: Record<string, unknown> | null;
-      sessionToken?: string | null;
-      access?: {
-        accessState?: AccessState;
-        canUseCloud?: boolean;
-        canUseAdvanced?: boolean;
-        daysRemaining?: number;
-        trial?: { expires_at?: string } | null;
-        reason?: string;
-      };
-    }>("POST", {
-      body: {
-        resource: "auth",
-        deviceId,
-        payload: {
-          action: "sso_exchange",
-          ssoToken,
+  inFlightSsoHandoff = (async (): Promise<SsoHandoffResult> => {
+    try {
+      const res = await callGestionaleApi<{
+        item?: Record<string, unknown> | null;
+        sessionToken?: string | null;
+        access?: {
+          accessState?: AccessState;
+          canUseCloud?: boolean;
+          canUseAdvanced?: boolean;
+          daysRemaining?: number;
+          trial?: { expires_at?: string } | null;
+          reason?: string;
+        };
+      }>("POST", {
+        body: {
+          resource: "auth",
+          deviceId,
+          payload: {
+            action: "sso_exchange",
+            ssoToken,
+          },
         },
-      },
-    });
-
-    if (res.sessionToken) {
-      persistSessionToken(res.sessionToken);
-    }
-
-    const serverProfilo = mapServerProfilo(res.item);
-    if (serverProfilo) {
-      saveLocalProfilo(serverProfilo);
-    }
-
-    setLocalAuthSession(true);
-    markPostRegistrationInstallEligible();
-
-    if (res.access?.accessState) {
-      safeWriteJson(ACCESS_CACHE_KEY, {
-        ok: true,
-        source: "neon",
-        deviceId,
-        accessState: res.access.accessState,
-        canUseCloud: Boolean(res.access.canUseCloud),
-        canUseAdvanced: Boolean(res.access.canUseAdvanced),
-        daysRemaining: Number(res.access.daysRemaining) || 0,
-        expiresAt: res.access.trial?.expires_at ?? null,
-        profilo: serverProfilo ?? getLocalProfilo(),
-        message: res.access.reason || "Accesso SSO verificato.",
       });
-    }
 
-    emitAccessSyncUpdate();
-    return { ok: true, profilo: serverProfilo ?? getLocalProfilo() };
-  } catch (err) {
-    const msg =
-      err instanceof Error ? err.message : "Impossibile completare l'accesso automatico SSO.";
-    return { ok: false, error: msg };
-  }
+      if (res.sessionToken) {
+        persistSessionToken(res.sessionToken);
+      }
+
+      const serverProfilo = mapServerProfilo(res.item);
+      if (serverProfilo) {
+        saveLocalProfilo(serverProfilo);
+      }
+
+      setLocalAuthSession(true);
+      markPostRegistrationInstallEligible();
+
+      if (res.access?.accessState) {
+        safeWriteJson(ACCESS_CACHE_KEY, {
+          ok: true,
+          source: "neon",
+          deviceId,
+          accessState: res.access.accessState,
+          canUseCloud: Boolean(res.access.canUseCloud),
+          canUseAdvanced: Boolean(res.access.canUseAdvanced),
+          daysRemaining: Number(res.access.daysRemaining) || 0,
+          expiresAt: res.access.trial?.expires_at ?? null,
+          profilo: serverProfilo ?? getLocalProfilo(),
+          message: res.access.reason || "Accesso SSO verificato.",
+        });
+      }
+
+      emitAccessSyncUpdate();
+      return { ok: true, profilo: serverProfilo ?? getLocalProfilo() };
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Impossibile completare l'accesso automatico SSO.";
+      return { ok: false, error: msg };
+    } finally {
+      inFlightSsoHandoff = null;
+    }
+  })();
+
+  return inFlightSsoHandoff;
 }
 
 

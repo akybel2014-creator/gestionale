@@ -19,7 +19,22 @@ export default {
       pathname === "/api/gestionale" ||
       pathname.startsWith("/api/gestionale/")
     ) {
-      return handleGestionale({ request, env });
+      try {
+        return await handleGestionale({ request, env });
+      } catch (err) {
+        console.error("[worker] Errore /api/gestionale:", err);
+        return new Response(
+          JSON.stringify({
+            ok: false,
+            code: "WORKER_INTERNAL_ERROR",
+            error: "Errore interno del Worker durante la gestione della richiesta API.",
+          }),
+          {
+            status: 500,
+            headers: { "Content-Type": "application/json; charset=utf-8" },
+          }
+        );
+      }
     }
 
     if (pathname === "/api" || pathname === "/api/") {

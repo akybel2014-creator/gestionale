@@ -191,7 +191,7 @@ function evaluateDevAccess(params: {
 }
 
 export async function handleGestionaleRequest(req: Request, res: Response): Promise<void> {
-  const neonUrl = process.env.NEON_GESTIONALE_DATABASE_URL?.trim();
+  const neonUrl = process.env.NEON_GESTIONALE_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
   const sessionSecret = process.env.GESTIONALE_SESSION_SECRET?.trim() || JWT_SECRET;
 
   // Quando Neon è configurato, delega allo stesso handler Fetch/Web utilizzato su Cloudflare Pages
@@ -217,6 +217,7 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
       request: webReq,
       env: {
         NEON_GESTIONALE_DATABASE_URL: neonUrl,
+        DATABASE_URL: neonUrl,
         GESTIONALE_SESSION_SECRET: sessionSecret,
         SSO_SHARED_SECRET: process.env.SSO_SHARED_SECRET?.trim() || sessionSecret,
         JWT_SECRET: sessionSecret,
