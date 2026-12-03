@@ -454,6 +454,14 @@ async function verifySsoHandoffToken(
 
 const schemaReadyPromises = new Map<string, Promise<void>>();
 
+const UNSUPPORTED_NEON_HTTP_PARAMS = new Set([
+  "channel_binding",
+  "uselibpqcompat",
+  "pgbouncer",
+  "connection_limit",
+  "pool_timeout",
+]);
+
 function normalizeNeonDatabaseUrl(rawUrl: string): string {
   let cleaned = rawUrl.trim();
   if (/^psql\s+/i.test(cleaned)) {
@@ -465,22 +473,36 @@ function normalizeNeonDatabaseUrl(rawUrl: string): string {
   ) {
     cleaned = cleaned.slice(1, -1).trim();
   }
-  if (!/^postgres(ql)?:\/\//i.test(cleaned)) {
+
+  const schemeMatch = cleaned.match(/^(postgres(?:ql)?):\/\//i);
+  if (!schemeMatch) {
     throw new Error("INVALID_NEON_URL_SCHEME");
   }
+
+  // Parsing via `http://` garantisce la stessa compatibilità WHATWG URL del driver `@neondatabase/serverless`
   let parsed: URL;
   try {
-    parsed = new URL(cleaned);
+    parsed = new URL(`http://${cleaned.slice(schemeMatch[0].length)}`);
   } catch {
     throw new Error("INVALID_NEON_URL_FORMAT");
   }
+
   if (!parsed.hostname || !parsed.pathname || parsed.pathname === "/") {
     throw new Error("INVALID_NEON_URL_PARTS");
   }
-  // `channel_binding=require` (incluso negli snippet psql di Neon) riguarda connessioni TCP libpq
-  // e può causare errori in ambienti serverless HTTP fetch.
-  parsed.searchParams.delete("channel_binding");
-  return parsed.toString();
+
+  // Rimuove parametri TCP/libpq o Prisma non supportati sul trasporto HTTP serverless (es. channel_binding=require)
+  for (const key of Array.from(parsed.searchParams.keys())) {
+    if (UNSUPPORTED_NEON_HTTP_PARAMS.has(key.toLowerCase())) {
+      parsed.searchParams.delete(key);
+    }
+  }
+
+  if (!parsed.searchParams.has("sslmode")) {
+    parsed.searchParams.set("sslmode", "require");
+  }
+
+  return `postgresql:${parsed.href.slice(parsed.protocol.length)}`;
 }
 
 async function ensureCredentialsTable(sql: NeonQueryFunction<false, false>): Promise<void> {
