@@ -452,6 +452,37 @@ async function verifySsoHandoffToken(
   }
 }
 
+const schemaReadyPromises = new Map<string, Promise<void>>();
+
+function normalizeNeonDatabaseUrl(rawUrl: string): string {
+  let cleaned = rawUrl.trim();
+  if (/^psql\s+/i.test(cleaned)) {
+    cleaned = cleaned.replace(/^psql\s+/i, "").trim();
+  }
+  if (
+    (cleaned.startsWith("'") && cleaned.endsWith("'")) ||
+    (cleaned.startsWith('"') && cleaned.endsWith('"'))
+  ) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+  if (!/^postgres(ql)?:\/\//i.test(cleaned)) {
+    throw new Error("INVALID_NEON_URL_SCHEME");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error("INVALID_NEON_URL_FORMAT");
+  }
+  if (!parsed.hostname || !parsed.pathname || parsed.pathname === "/") {
+    throw new Error("INVALID_NEON_URL_PARTS");
+  }
+  // `channel_binding=require` (incluso negli snippet psql di Neon) riguarda connessioni TCP libpq
+  // e può causare errori in ambienti serverless HTTP fetch.
+  parsed.searchParams.delete("channel_binding");
+  return parsed.toString();
+}
+
 async function ensureCredentialsTable(sql: NeonQueryFunction<false, false>): Promise<void> {
   await sql`
     CREATE TABLE IF NOT EXISTS gestionale_credentials (
@@ -462,6 +493,188 @@ async function ensureCredentialsTable(sql: NeonQueryFunction<false, false>): Pro
       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `;
+}
+
+async function ensureGestionaleSchema(
+  sql: NeonQueryFunction<false, false>,
+  dbKey: string
+): Promise<void> {
+  const existing = schemaReadyPromises.get(dbKey);
+  if (existing) {
+    return existing;
+  }
+
+  const initPromise = (async () => {
+    const regRows = await sql`
+      SELECT
+        to_regclass('profili') AS profili,
+        to_regclass('device_trials') AS device_trials,
+        to_regclass('gestionale_credentials') AS gestionale_credentials,
+        to_regclass('preventivi') AS preventivi,
+        to_regclass('interventi') AS interventi,
+        to_regclass('impostazioni_utente') AS impostazioni_utente
+    `;
+    const reg = (regRows[0] ?? {}) as Record<string, unknown>;
+    const ddlStatements = [];
+
+    if (!reg.profili) {
+      ddlStatements.push(
+        sql`
+          CREATE TABLE IF NOT EXISTS profili (
+            id UUID PRIMARY KEY,
+            email TEXT NOT NULL,
+            nome_completo TEXT,
+            ragione_sociale TEXT,
+            partita_iva TEXT,
+            telefono TEXT,
+            comune TEXT,
+            provincia TEXT,
+            ruolo TEXT NOT NULL DEFAULT 'azienda',
+            piano_stato TEXT NOT NULL DEFAULT 'trial',
+            piano_scadenza TIMESTAMPTZ,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `,
+        sql`CREATE INDEX IF NOT EXISTS idx_profili_lower_email ON profili (LOWER(email))`
+      );
+    }
+
+    if (!reg.device_trials) {
+      ddlStatements.push(
+        sql`
+          CREATE TABLE IF NOT EXISTS device_trials (
+            device_id TEXT PRIMARY KEY,
+            user_id TEXT,
+            profilo_id UUID,
+            started_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            expires_at TIMESTAMPTZ NOT NULL DEFAULT (NOW() + INTERVAL '30 days'),
+            is_active BOOLEAN NOT NULL DEFAULT TRUE,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `,
+        sql`CREATE INDEX IF NOT EXISTS idx_device_trials_user_id ON device_trials (user_id, expires_at DESC)`
+      );
+    }
+
+    if (!reg.gestionale_credentials) {
+      ddlStatements.push(
+        sql`
+          CREATE TABLE IF NOT EXISTS gestionale_credentials (
+            user_id UUID PRIMARY KEY,
+            email TEXT UNIQUE NOT NULL,
+            password_hash TEXT NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `
+      );
+    }
+
+    if (!reg.preventivi) {
+      ddlStatements.push(
+        sql`
+          CREATE TABLE IF NOT EXISTS preventivi (
+            id UUID PRIMARY KEY,
+            profilo_id UUID,
+            user_id TEXT NOT NULL,
+            numero_preventivo TEXT,
+            cliente_nome TEXT NOT NULL DEFAULT 'Cliente Cantiere',
+            cliente_contatto TEXT,
+            titolo TEXT NOT NULL DEFAULT 'Preventivo',
+            stato TEXT NOT NULL DEFAULT 'Bozza',
+            imponibile NUMERIC(12, 2) NOT NULL DEFAULT 0,
+            iva_importo NUMERIC(12, 2) NOT NULL DEFAULT 0,
+            totale NUMERIC(12, 2) NOT NULL DEFAULT 0,
+            dati_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `,
+        sql`CREATE INDEX IF NOT EXISTS idx_preventivi_user_updated ON preventivi (user_id, updated_at DESC)`
+      );
+    }
+
+    if (!reg.interventi) {
+      ddlStatements.push(
+        sql`
+          CREATE TABLE IF NOT EXISTS interventi (
+            id UUID PRIMARY KEY,
+            profilo_id UUID,
+            user_id TEXT NOT NULL,
+            preventivo_id UUID,
+            titolo TEXT NOT NULL,
+            luogo TEXT,
+            data_intervento TIMESTAMPTZ,
+            stato TEXT NOT NULL DEFAULT 'pianificato',
+            note TEXT,
+            foto_urls JSONB NOT NULL DEFAULT '[]'::jsonb,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `,
+        sql`CREATE INDEX IF NOT EXISTS idx_interventi_user_updated ON interventi (user_id, updated_at DESC)`
+      );
+    }
+
+    if (!reg.impostazioni_utente) {
+      ddlStatements.push(
+        sql`
+          CREATE TABLE IF NOT EXISTS impostazioni_utente (
+            user_id TEXT PRIMARY KEY,
+            profilo_id UUID,
+            tariffa_oraria NUMERIC(10, 2) NOT NULL DEFAULT 35,
+            aliquota_iva NUMERIC(5, 2) NOT NULL DEFAULT 22,
+            prefisso_preventivo TEXT NOT NULL DEFAULT 'PRV',
+            note_footer TEXT,
+            dati_azienda_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+          )
+        `
+      );
+    }
+
+    if (ddlStatements.length > 0) {
+      try {
+        await sql.transaction(ddlStatements);
+      } catch (ddlErr) {
+        const pgCode =
+          ddlErr && typeof ddlErr === "object" && "code" in ddlErr
+            ? String((ddlErr as { code?: unknown }).code || "")
+            : "";
+        if (pgCode === "23505") {
+          const retryReg = await sql`
+            SELECT
+              to_regclass('profili') AS profili,
+              to_regclass('device_trials') AS device_trials,
+              to_regclass('gestionale_credentials') AS gestionale_credentials,
+              to_regclass('preventivi') AS preventivi,
+              to_regclass('interventi') AS interventi,
+              to_regclass('impostazioni_utente') AS impostazioni_utente
+          `;
+          const r = (retryReg[0] ?? {}) as Record<string, unknown>;
+          if (
+            r.profili &&
+            r.device_trials &&
+            r.gestionale_credentials &&
+            r.preventivi &&
+            r.interventi &&
+            r.impostazioni_utente
+          ) {
+            return;
+          }
+        }
+        throw ddlErr;
+      }
+    }
+  })().catch((err) => {
+    schemaReadyPromises.delete(dbKey);
+    throw err;
+  });
+
+  schemaReadyPromises.set(dbKey, initPromise);
+  return initPromise;
 }
 
 async function authorizeUserSession(
@@ -507,12 +720,27 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     });
   }
 
-  const dbUrl = env.NEON_GESTIONALE_DATABASE_URL?.trim() || env.DATABASE_URL?.trim();
-  if (!dbUrl) {
+  const rawDbUrl = env.NEON_GESTIONALE_DATABASE_URL?.trim() || env.DATABASE_URL?.trim();
+  if (!rawDbUrl) {
     return jsonResponse(request, 500, {
       ok: false,
       code: "MISSING_DB_CONFIG",
       error: "Variabile NEON_GESTIONALE_DATABASE_URL (o DATABASE_URL) non configurata sul server.",
+    });
+  }
+
+  let dbUrl: string;
+  try {
+    dbUrl = normalizeNeonDatabaseUrl(rawDbUrl);
+  } catch (urlErr) {
+    console.error(
+      "[api/gestionale] Connection string Neon non valida:",
+      urlErr instanceof Error ? urlErr.message : urlErr
+    );
+    return jsonResponse(request, 500, {
+      ok: false,
+      code: "INVALID_DB_CONFIG",
+      error: "Formato NEON_GESTIONALE_DATABASE_URL (o DATABASE_URL) non valido.",
     });
   }
 
@@ -526,15 +754,25 @@ export async function onRequest(context: CloudflarePagesContext): Promise<Respon
     env.GESTIONALE_SESSION_SECRET?.trim() ||
     env.JWT_SECRET?.trim() ||
     "";
-  const sql = neon(dbUrl);
 
   try {
+    const sql = neon(dbUrl);
+    await ensureGestionaleSchema(sql, dbUrl);
     if (request.method === "GET") {
       return await handleGet(request, sql, authSecret);
     }
     return await handlePost(request, sql, authSecret, ssoSecret);
   } catch (err) {
-    console.error("[api/gestionale] Errore query Neon:", err);
+    const errObj = err && typeof err === "object" ? (err as Record<string, unknown>) : null;
+    console.error("[api/gestionale] Errore query Neon:", {
+      name: err instanceof Error ? err.name : typeof err,
+      message: err instanceof Error ? err.message : String(err),
+      code: errObj?.code,
+      detail: errObj?.detail,
+      hint: errObj?.hint,
+      table: errObj?.table,
+      routine: errObj?.routine,
+    });
     return jsonResponse(request, 502, {
       ok: false,
       code: "DATABASE_ERROR",
