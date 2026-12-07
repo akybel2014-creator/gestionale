@@ -85,6 +85,39 @@ export function normalizeSubscriptionStatus(raw?: unknown): SubscriptionStatus {
   return "trial";
 }
 
+export function calculateTrialDaysRemaining(
+  trialEndsAt?: Date | string | null,
+  now: Date = new Date()
+): number {
+  if (!trialEndsAt) return 0;
+  const endDate = trialEndsAt instanceof Date ? trialEndsAt : new Date(trialEndsAt);
+  if (Number.isNaN(endDate.getTime())) return 0;
+  const remainingMs = endDate.getTime() - now.getTime();
+  if (remainingMs <= 0) return 0;
+  return Math.max(1, Math.min(TRIAL_DURATION_DAYS, Math.ceil(remainingMs / DAY_MS)));
+}
+
+export function formatTrialCountdownText(
+  evaluation: Pick<
+    TrialEvaluation,
+    "isActive" | "isExpired" | "daysRemaining" | "trialEndsAt"
+  >,
+  now: Date = new Date()
+): string {
+  if (evaluation.isActive) return "";
+  if (evaluation.isExpired) return "Prova scaduta";
+  const realDays = evaluation.trialEndsAt
+    ? calculateTrialDaysRemaining(evaluation.trialEndsAt, now)
+    : evaluation.daysRemaining;
+  const days = Number.isFinite(realDays) ? realDays : evaluation.daysRemaining;
+  if (days <= 0) return "Prova scaduta";
+  if (days === 1) return "1 giorno rimanente";
+  if (days >= TRIAL_DURATION_DAYS) {
+    return `${TRIAL_DURATION_DAYS} giorni di prova rimanenti`;
+  }
+  return `${days} giorni rimanenti`;
+}
+
 export function evaluateTrialState(
   input?: {
     device_id?: string | null;
@@ -128,18 +161,19 @@ export function evaluateTrialState(
   const daysRemaining =
     isActive || isExpired
       ? 0
-      : Math.max(
-          1,
-          Math.min(TRIAL_DURATION_DAYS, Math.ceil(remainingMs / DAY_MS))
-        );
+      : calculateTrialDaysRemaining(trialEndsAt, now);
 
   const badgeText = isActive
     ? "Abbonamento attivo"
-    : isExpired
-      ? "Periodo di prova terminato"
-      : daysRemaining === 1
-        ? "⏱ Prova Gratuita: rimane 1 giorno"
-        : `⏱ Prova Gratuita: rimangono ${daysRemaining} giorni`;
+    : formatTrialCountdownText(
+        {
+          isActive,
+          isExpired,
+          daysRemaining,
+          trialEndsAt,
+        },
+        now
+      );
 
   return {
     deviceId: input?.device_id ?? null,
@@ -261,11 +295,18 @@ export async function checkOrRegisterDeviceTrial(fallbackUser?: {
   const localRecord = getOrInitLocalTrialRecord(visitorId);
   const effectiveCreatedAt = fallbackUser?.created_at || localRecord.created_at;
   const effectiveTrialEndsAt = fallbackUser?.trial_ends_at || localRecord.trial_ends_at;
+  const endsMs = effectiveTrialEndsAt ? Date.parse(effectiveTrialEndsAt) : Number.NaN;
+  const hasValidNeonTrial =
+    fallbackUser?.source === "neon" &&
+    fallbackUser?.subscription_status === "trial" &&
+    Number.isFinite(endsMs) &&
+    endsMs > Date.now();
+
   const effectiveStatus =
     fallbackUser?.subscription_status === "active"
       ? "active"
-      : localRecord.subscription_status === "expired" ||
-          fallbackUser?.subscription_status === "expired"
+      : fallbackUser?.subscription_status === "expired" ||
+          (!hasValidNeonTrial && localRecord.subscription_status === "expired")
         ? "expired"
         : fallbackUser?.subscription_status || localRecord.subscription_status;
 

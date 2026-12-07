@@ -371,7 +371,7 @@ export function getCachedAccessEvaluation(): AccessEvaluation {
 
     return {
       ok: true,
-      source: "local_cache",
+      source: cached.source === "neon" ? "neon" : "local_cache",
       deviceId,
       accessState: cached.accessState,
       canUseCloud: cached.accessState === "active" || cached.accessState === "trial_active",

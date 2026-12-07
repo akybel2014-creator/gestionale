@@ -71,10 +71,13 @@ async function startServer() {
           enforce: "post",
           transform(code, id) {
             if (id.includes("vite/dist/client/client.mjs")) {
-              return code.replace(
-                "transport.connect(createHMRHandler(handleMessage));",
-                "/* HMR disabled: WebSocket connect skipped */"
-              );
+              return code
+                .replace(
+                  "transport.connect(createHMRHandler(handleMessage));",
+                  "/* HMR disabled: WebSocket connect skipped */"
+                )
+                .replace('throw new Error("send was called before connect");', "return;")
+                .replace('throw new Error("invoke was called before connect");', "return;");
             }
           },
         },

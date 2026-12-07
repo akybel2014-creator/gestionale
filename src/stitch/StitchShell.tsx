@@ -51,7 +51,7 @@ export default function StitchShell({
     azienda?: { nome?: string } | null;
     logout?: () => Promise<void>;
   };
-  const { trial, isSubscribed, openPaywall } = useTrialSession();
+  const { trial, trialLoading, isSubscribed, countdownText, openPaywall } = useTrialSession();
   const isExpiredLocked = trial.isExpired && !isSubscribed;
 
   const pwaState = useSyncExternalStore(
@@ -211,6 +211,16 @@ export default function StitchShell({
         aria-label="Contenuto principale del gestionale"
         className="flex flex-col relative w-full max-w-5xl lg:max-w-7xl mx-auto pt-20 pb-28 lg:pb-12 px-4 sm:px-6 lg:px-8 bg-surface flex-1"
       >
+        {!trialLoading && !isSubscribed && countdownText && (
+          <p
+            id="trial-countdown-text"
+            className={`mb-3 text-xs font-medium tabular-nums ${
+              trial.isExpired ? "text-error" : "text-on-surface-variant"
+            }`}
+          >
+            {countdownText}
+          </p>
+        )}
         <PwaInstallBanner onShowIosGuide={() => setShowIosGuide(true)} />
         {isExpiredLocked && allowReadOnlyMode && (
           <div

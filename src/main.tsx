@@ -7,7 +7,9 @@ import { initPwaInstallListener } from "@/pwa/installPromptStore";
 
 if (typeof window !== "undefined") {
   initPwaInstallListener();
-  registerSW({ immediate: true });
+  if (import.meta.env.PROD) {
+    registerSW({ immediate: true });
+  }
 }
 
 ReactDOM.createRoot(document.getElementById("root")!).render(

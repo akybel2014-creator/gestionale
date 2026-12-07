@@ -17,6 +17,7 @@ import {
 import {
   checkOrRegisterDeviceTrial,
   evaluateTrialState,
+  formatTrialCountdownText,
   getStripeCheckoutUrl,
   getSupportWhatsAppUrl,
   saveLocalTrialRecord,
@@ -29,6 +30,7 @@ interface TrialContextValue {
   trial: TrialEvaluation;
   trialLoading: boolean;
   isSubscribed: boolean;
+  countdownText: string;
   userEmail?: string;
   paywallOpen: boolean;
   openPaywall: () => void;
@@ -56,6 +58,7 @@ const TrialContext = createContext<TrialContextValue>({
   trial: DEFAULT_EVAL,
   trialLoading: true,
   isSubscribed: false,
+  countdownText: "",
   paywallOpen: false,
   openPaywall: () => {},
   closeEarlyPricing: () => {},
@@ -229,12 +232,17 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
   }, [selectedPlan, user?.email]);
 
   const isSubscribed = trial.isActive;
+  const countdownText = useMemo(
+    () => (LAUNCH_FREE_MODE || isSubscribed ? "" : formatTrialCountdownText(trial)),
+    [trial, isSubscribed]
+  );
 
   const value = useMemo<TrialContextValue>(
     () => ({
       trial,
       trialLoading,
       isSubscribed,
+      countdownText,
       userEmail: user?.email,
       paywallOpen,
       openPaywall,
@@ -254,6 +262,7 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
       trial,
       trialLoading,
       isSubscribed,
+      countdownText,
       user?.email,
       paywallOpen,
       openPaywall,
