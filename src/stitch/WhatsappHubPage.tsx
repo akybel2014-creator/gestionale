@@ -32,7 +32,7 @@ export default function WhatsappHubPage() {
 
   if (!activeChat) {
     return (
-      <StitchShell title="Whatsapp Hub" activeTab="whatsapp">
+      <StitchShell title="Whatsapp Hub" activeTab="whatsapp" allowReadOnlyMode>
         <div className="w-full max-w-3xl mx-auto pb-8">
           <div className="bg-surface-card rounded-2xl p-6 text-center shadow-sm flex flex-col items-center gap-3">
             <p className="font-body-md text-body-md text-text-muted">
@@ -118,7 +118,7 @@ export default function WhatsappHubPage() {
   const isSent = activeChat.status === "Inviato";
 
   return (
-    <StitchShell title="Whatsapp Hub" activeTab="whatsapp">
+    <StitchShell title="Whatsapp Hub" activeTab="whatsapp" allowReadOnlyMode>
       <div className="w-full max-w-3xl mx-auto pb-8 flex flex-col gap-4">
         {/* Lista essenziale delle chat recenti */}
         <section className="bg-surface-card rounded-2xl p-3 shadow-sm flex flex-col gap-1.5">

@@ -265,7 +265,7 @@ export default function NuovoPreventivoPage({ showDetrazioni = true }: NuovoPrev
   };
 
   return (
-    <StitchShell title="Nuovo Preventivo" activeTab="preventivo">
+    <StitchShell title="Nuovo Preventivo" activeTab="preventivo" allowReadOnlyMode>
       <form onSubmit={handleGenerate} className="w-full max-w-5xl mx-auto pb-8">
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* Colonna Principale: Dati Essenziali & Gestione Fiscale Separata */}

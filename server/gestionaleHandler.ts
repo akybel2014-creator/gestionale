@@ -106,6 +106,17 @@ function verifyDevToken(req: Request, secret: string): { sub: string; email: str
   }
 }
 
+function isDevPlanActive(profilo: LocalProfiloRow | null): boolean {
+  if (!profilo) return false;
+  const stato = String(profilo.piano_stato || "").trim().toLowerCase();
+  if (stato !== "active" && stato !== "attivo" && stato !== "pro") {
+    return false;
+  }
+  if (!profilo.piano_scadenza) return true;
+  const expMs = Date.parse(String(profilo.piano_scadenza));
+  return Number.isFinite(expMs) && expMs > Date.now();
+}
+
 function evaluateDevAccess(params: {
   userId?: string | null;
   deviceId?: string | null;
@@ -129,6 +140,13 @@ function evaluateDevAccess(params: {
         updated_at: started,
       };
       memTrials.set(params.deviceId, trial);
+    } else if (trial) {
+      const expMsExisting = Date.parse(trial.expires_at);
+      trial = {
+        ...trial,
+        is_active: Boolean(trial.is_active) && Number.isFinite(expMsExisting) && expMsExisting > Date.now(),
+      };
+      memTrials.set(params.deviceId, trial);
     }
   }
 
@@ -141,7 +159,7 @@ function evaluateDevAccess(params: {
         : null;
   const profilo = targetProfiloId ? memProfili.get(targetProfiloId) ?? null : null;
 
-  if (profilo && ["active", "attivo", "pro"].includes(profilo.piano_stato.toLowerCase())) {
+  if (isDevPlanActive(profilo)) {
     return {
       accessState: "active" as const,
       canUseCloud: true,
@@ -248,7 +266,7 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
       return;
     }
 
-    if (["preventivi", "interventi", "impostazioni_utente", "profili"].includes(resource)) {
+    if (["preventivi", "interventi", "impostazioni_utente", "profile", "profili"].includes(resource)) {
       if (!userId) {
         res.status(400).json({ ok: false, code: "MISSING_USER_ID", error: "Parametro 'userId' mancante." });
         return;
@@ -256,6 +274,22 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
       const sess = verifyDevToken(req, sessionSecret);
       if (!sess || sess.sub !== userId) {
         res.status(401).json({ ok: false, code: "UNAUTHORIZED", error: "Sessione non valida o scaduta." });
+        return;
+      }
+      if (resource === "profile" || resource === "profili") {
+        res.json({ ok: true, resource, item: memProfili.get(userId) || null });
+        return;
+      }
+      const access = evaluateDevAccess({ userId, deviceId, profiloId, autoRegister: false });
+      if (!access.canUseCloud) {
+        res.status(403).json({
+          ok: false,
+          code: "ACCESS_BLOCKED",
+          accessState: access.accessState,
+          trial: access.trial,
+          profilo: access.profilo,
+          error: access.reason,
+        });
         return;
       }
       if (resource === "preventivi") {
@@ -266,11 +300,7 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
         res.json({ ok: true, resource, items: memInterventi.get(userId) || [] });
         return;
       }
-      if (resource === "impostazioni_utente") {
-        res.json({ ok: true, resource, item: memImpostazioni.get(userId) || null });
-        return;
-      }
-      res.json({ ok: true, resource, item: memProfili.get(userId) || null });
+      res.json({ ok: true, resource, item: memImpostazioni.get(userId) || null });
       return;
     }
 
@@ -446,6 +476,24 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
     }
 
     if (resource === "access_status") {
+      if (
+        "expires_at" in data ||
+        "started_at" in data ||
+        "is_active" in data ||
+        "trial_days" in data ||
+        "trialDays" in data ||
+        "duration" in data ||
+        "duration_days" in data ||
+        "piano_stato" in data ||
+        "piano_scadenza" in data
+      ) {
+        res.status(403).json({
+          ok: false,
+          code: "FORBIDDEN_SERVER_MANAGED_FIELD",
+          error: "Date di prova, durata e stato piano sono gestiti esclusivamente dal server.",
+        });
+        return;
+      }
       res.json({
         ok: true,
         resource,
@@ -459,8 +507,24 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
         res.status(400).json({ ok: false, code: "MISSING_DEVICE_ID", error: "Parametro 'deviceId' mancante." });
         return;
       }
+      if (
+        "expires_at" in data ||
+        "started_at" in data ||
+        "is_active" in data ||
+        "trial_days" in data ||
+        "trialDays" in data ||
+        "duration" in data ||
+        "duration_days" in data
+      ) {
+        res.status(403).json({
+          ok: false,
+          code: "FORBIDDEN_TRIAL_OVERRIDE",
+          error: "Scadenza e stato della prova sono calcolati esclusivamente sul server.",
+        });
+        return;
+      }
       const access = evaluateDevAccess({ userId, deviceId, profiloId, autoRegister: true });
-      res.json({ ok: true, resource, item: access.trial });
+      res.json({ ok: true, resource, item: access.trial, access });
       return;
     }
 
@@ -474,38 +538,20 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
       return;
     }
 
-    if (resource === "impostazioni_utente") {
-      const item = { user_id: userId, profilo_id: profiloId, ...data, updated_at: nowIso() };
-      memImpostazioni.set(userId, item);
-      res.json({ ok: true, resource, item });
-      return;
-    }
-
-    if (resource === "preventivi") {
-      const list = memPreventivi.get(userId) || [];
-      const itemId = isUuid(data.id) ? data.id : crypto.randomUUID();
-      const item = { id: itemId, user_id: userId, ...data, updated_at: nowIso() };
-      const idx = list.findIndex((x) => x.id === itemId);
-      if (idx >= 0) list[idx] = item;
-      else list.unshift(item);
-      memPreventivi.set(userId, list);
-      res.json({ ok: true, resource, item });
-      return;
-    }
-
-    if (resource === "interventi") {
-      const list = memInterventi.get(userId) || [];
-      const itemId = isUuid(data.id) ? data.id : crypto.randomUUID();
-      const item = { id: itemId, user_id: userId, ...data, updated_at: nowIso() };
-      const idx = list.findIndex((x) => x.id === itemId);
-      if (idx >= 0) list[idx] = item;
-      else list.unshift(item);
-      memInterventi.set(userId, list);
-      res.json({ ok: true, resource, item });
-      return;
-    }
-
-    if (resource === "profili") {
+    if (resource === "profile" || resource === "profili") {
+      if (
+        "piano_stato" in data ||
+        "piano_scadenza" in data ||
+        "stripe_customer_id" in data ||
+        "stripe_subscription_id" in data
+      ) {
+        res.status(403).json({
+          ok: false,
+          code: "FORBIDDEN_PLAN_OVERRIDE",
+          error: "piano_stato, piano_scadenza e campi Stripe non possono essere impostati o modificati dal client.",
+        });
+        return;
+      }
       const existing = memProfili.get(userId);
       const now = nowIso();
       const updated: LocalProfiloRow = {
@@ -526,6 +572,50 @@ export async function handleGestionaleRequest(req: Request, res: Response): Prom
       memProfili.set(userId, updated);
       const access = evaluateDevAccess({ userId, deviceId, profiloId: userId, autoRegister: false });
       res.json({ ok: true, resource, item: updated, access });
+      return;
+    }
+
+    if (["impostazioni_utente", "preventivi", "interventi"].includes(resource)) {
+      const access = evaluateDevAccess({ userId, deviceId, profiloId, autoRegister: false });
+      if (!access.canUseCloud) {
+        res.status(403).json({
+          ok: false,
+          code: "ACCESS_BLOCKED",
+          accessState: access.accessState,
+          trial: access.trial,
+          profilo: access.profilo,
+          error: access.reason,
+        });
+        return;
+      }
+
+      if (resource === "impostazioni_utente") {
+        const item = { user_id: userId, profilo_id: profiloId, ...data, updated_at: nowIso() };
+        memImpostazioni.set(userId, item);
+        res.json({ ok: true, resource, item });
+        return;
+      }
+
+      if (resource === "preventivi") {
+        const list = memPreventivi.get(userId) || [];
+        const itemId = isUuid(data.id) ? data.id : crypto.randomUUID();
+        const item = { id: itemId, user_id: userId, ...data, updated_at: nowIso() };
+        const idx = list.findIndex((x) => x.id === itemId);
+        if (idx >= 0) list[idx] = item;
+        else list.unshift(item);
+        memPreventivi.set(userId, list);
+        res.json({ ok: true, resource, item });
+        return;
+      }
+
+      const list = memInterventi.get(userId) || [];
+      const itemId = isUuid(data.id) ? data.id : crypto.randomUUID();
+      const item = { id: itemId, user_id: userId, ...data, updated_at: nowIso() };
+      const idx = list.findIndex((x) => x.id === itemId);
+      if (idx >= 0) list[idx] = item;
+      else list.unshift(item);
+      memInterventi.set(userId, list);
+      res.json({ ok: true, resource, item });
       return;
     }
 

@@ -835,7 +835,7 @@ function isOfflineBrowser(): boolean {
 
 /**
  * Controllo su richiesta (es. click su bottone Account/Sync o apertura pannello):
- * interroga /api/gestionale per registrare/verificare `device_trials` e `profili` su Neon.
+ * interroga /api/gestionale per registrare/verificare `device_trials` e `profile` su Neon.
  * Mai invocato in loop o useEffect automatici.
  */
 export async function verifyAccessAndTrialOnDemand(options?: {
@@ -999,7 +999,7 @@ export async function syncToCloud(options: SyncRequestOptions): Promise<SyncActi
     if (localProfilo && isUuid(localProfilo.id) && localProfilo.email) {
       await callGestionaleApi("POST", {
         body: {
-          resource: "profili",
+          resource: "profile",
           userId: cleanUserId,
           deviceId,
           profiloId: localProfilo.id,

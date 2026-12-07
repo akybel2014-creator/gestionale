@@ -7,6 +7,7 @@ import {
   CloudUpload,
   Download,
   FileText,
+  Lock,
   RefreshCw,
   ShieldCheck,
   UserCheck,
@@ -231,6 +232,7 @@ export default function ListiniIvaPage() {
   };
 
   const handlePushToCloud = async () => {
+    if (!requireActiveTrial()) return;
     if (cloudBusy) return;
     setCloudBusy("push");
     setActionNotice(null);
@@ -251,6 +253,7 @@ export default function ListiniIvaPage() {
   };
 
   const handlePullFromCloud = async () => {
+    if (!requireActiveTrial()) return;
     if (cloudBusy) return;
     setCloudBusy("pull");
     setActionNotice(null);
@@ -291,7 +294,7 @@ export default function ListiniIvaPage() {
       : `${ETICHETTE_STATO[accessEval.accessState]} · ${trial.daysRemaining} giorni rimasti`;
 
   return (
-    <StitchShell title="Listini & IVA" activeTab="listini" showFourTabs>
+    <StitchShell title="Listini & IVA" activeTab="listini" showFourTabs allowReadOnlyMode>
       <div className="w-full max-w-xl lg:max-w-6xl mx-auto pb-8 grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-start">
         {/* Colonna Sinistra: Tariffa Base, Impostazioni Fiscali e Personalizzazione PDF */}
         <form onSubmit={handleSave} className="lg:col-span-6 flex flex-col gap-5">
@@ -669,24 +672,46 @@ export default function ListiniIvaPage() {
                   type="button"
                   id="account-push-cloud-btn"
                   disabled={cloudBusy !== null}
+                  aria-disabled={isReadOnly}
                   onClick={handlePushToCloud}
-                  className="min-h-[48px] px-4 py-2 rounded-xl bg-primary-container hover:opacity-95 text-on-primary flex items-center justify-center gap-2.5 shadow-sm disabled:opacity-60 transition-opacity cursor-pointer"
+                  className={`min-h-[48px] px-4 py-2 rounded-xl bg-primary-container text-on-primary flex items-center justify-center gap-2.5 shadow-sm disabled:opacity-60 transition-opacity ${
+                    isReadOnly ? "opacity-65 cursor-not-allowed" : "hover:opacity-95 cursor-pointer"
+                  }`}
                 >
-                  <CloudUpload className="w-4 h-4 text-secondary-container shrink-0" />
+                  {isReadOnly ? (
+                    <Lock className="w-4 h-4 text-secondary-container shrink-0" />
+                  ) : (
+                    <CloudUpload className="w-4 h-4 text-secondary-container shrink-0" />
+                  )}
                   <span className="font-label-md text-label-md font-bold">
-                    {cloudBusy === "push" ? "Sincronizzazione..." : "Sincronizza Ora"}
+                    {cloudBusy === "push"
+                      ? "Sincronizzazione..."
+                      : isReadOnly
+                        ? "Sync Bloccato (Prova Scaduta)"
+                        : "Sincronizza Ora"}
                   </span>
                 </button>
                 <button
                   type="button"
                   id="account-pull-cloud-btn"
                   disabled={cloudBusy !== null}
+                  aria-disabled={isReadOnly}
                   onClick={handlePullFromCloud}
-                  className="min-h-[48px] px-4 py-2 rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface flex items-center justify-center gap-2.5 disabled:opacity-60 transition-colors cursor-pointer"
+                  className={`min-h-[48px] px-4 py-2 rounded-xl bg-surface-container-low border border-border-slate text-on-surface flex items-center justify-center gap-2.5 disabled:opacity-60 transition-colors ${
+                    isReadOnly ? "opacity-65 cursor-not-allowed" : "hover:bg-surface-container cursor-pointer"
+                  }`}
                 >
-                  <CloudDownload className="w-4 h-4 text-secondary-container shrink-0" />
+                  {isReadOnly ? (
+                    <Lock className="w-4 h-4 text-secondary-container shrink-0" />
+                  ) : (
+                    <CloudDownload className="w-4 h-4 text-secondary-container shrink-0" />
+                  )}
                   <span className="font-label-md text-label-md font-semibold">
-                    {cloudBusy === "pull" ? "Caricamento..." : "Carica dal Cloud"}
+                    {cloudBusy === "pull"
+                      ? "Caricamento..."
+                      : isReadOnly
+                        ? "Ripristino Bloccato"
+                        : "Carica dal Cloud"}
                   </span>
                 </button>
               </div>

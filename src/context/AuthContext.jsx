@@ -64,13 +64,11 @@ export function AuthProvider({ children }) {
 
         const aziendaObj = normalizeAziendaRow(sessionData?.azienda || null);
         const createdAt = rawUser.created_at || new Date().toISOString();
-        const rawStatus =
-            rawUser.subscription_status ||
-            aziendaObj?.subscription_status ||
-            "trial";
+        // L'abbonamento del gestionale è verificato separatamente su Neon (`profile` / `device_trials`),
+        // mai ereditato automaticamente dal profilo del portale principale.
         const trialEval = evaluateTrialState({
             created_at: createdAt,
-            subscription_status: rawStatus,
+            subscription_status: "trial",
         });
 
         const userObj = {
@@ -100,7 +98,7 @@ export function AuthProvider({ children }) {
                 partitaIva: aziendaObj?.piva || null,
                 telefono: aziendaObj?.telefono || userObj.telefono || null,
                 ruolo: "azienda",
-                pianoStato: aziendaObj?.plan === "pro" ? "active" : "trial",
+                pianoStato: "trial",
             });
             setLocalAuthSession(true);
         }

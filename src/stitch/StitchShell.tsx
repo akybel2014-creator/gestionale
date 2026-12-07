@@ -10,10 +10,12 @@ import {
   triggerNativePwaInstall,
 } from "@/pwa/installPromptStore";
 import {
+  exportLocalBackupJson,
   getLocalProfilo,
   setLocalAuthSession,
 } from "@/services/gestionaleAccessAndSync";
 import { getPocketChats } from "./pocketStore";
+import { useTrialSession } from "./TrialGuard";
 
 type ActiveTab = "dashboard" | "preventivo" | "whatsapp" | "listini" | "none";
 
@@ -21,6 +23,7 @@ interface StitchShellProps {
   title?: string;
   activeTab: ActiveTab;
   showFourTabs?: boolean;
+  allowReadOnlyMode?: boolean;
   children: React.ReactNode;
 }
 
@@ -40,6 +43,7 @@ function WhatsAppIcon({ className = "w-6 h-6" }: { className?: string }) {
 export default function StitchShell({
   activeTab,
   showFourTabs = true,
+  allowReadOnlyMode = false,
   children,
 }: StitchShellProps) {
   const { user, azienda, logout } = useAuth() as {
@@ -47,6 +51,8 @@ export default function StitchShell({
     azienda?: { nome?: string } | null;
     logout?: () => Promise<void>;
   };
+  const { trial, isSubscribed, openPaywall } = useTrialSession();
+  const isExpiredLocked = trial.isExpired && !isSubscribed;
 
   const pwaState = useSyncExternalStore(
     subscribePwaInstall,
@@ -206,7 +212,76 @@ export default function StitchShell({
         className="flex flex-col relative w-full max-w-5xl lg:max-w-7xl mx-auto pt-20 pb-28 lg:pb-12 px-4 sm:px-6 lg:px-8 bg-surface flex-1"
       >
         <PwaInstallBanner onShowIosGuide={() => setShowIosGuide(true)} />
-        {children}
+        {isExpiredLocked && allowReadOnlyMode && (
+          <div
+            role="alert"
+            className="mb-4 rounded-2xl bg-error-container/70 border border-error/30 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span className="material-symbols-outlined text-error text-xl shrink-0" aria-hidden="true">
+                lock
+              </span>
+              <p className="font-body-sm text-body-sm text-on-error-container font-medium">
+                Prova gratuita di 30 giorni terminata: modalità sola lettura attiva. Puoi consultare i dati ed esportare PDF o backup.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={openPaywall}
+              className="min-h-[36px] px-3.5 rounded-xl bg-secondary-container text-on-secondary font-label-sm text-label-sm font-bold shrink-0 cursor-pointer hover:opacity-95"
+            >
+              Attiva Abbonamento
+            </button>
+          </div>
+        )}
+        {isExpiredLocked && !allowReadOnlyMode ? (
+          <section
+            aria-label="Funzionalità bloccata per scadenza prova"
+            className="w-full max-w-lg mx-auto my-8 bg-surface-card rounded-2xl p-6 shadow-md border border-border-slate flex flex-col items-center text-center gap-4"
+          >
+            <div className="w-12 h-12 rounded-2xl bg-error-container text-error flex items-center justify-center">
+              <span className="material-symbols-outlined text-2xl" aria-hidden="true">
+                lock
+              </span>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <h2 className="font-headline-sm text-headline-sm font-bold text-on-surface">
+                Prova gratuita di 30 giorni scaduta
+              </h2>
+              <p className="font-body-sm text-body-sm text-text-muted leading-relaxed">
+                Questa sezione avanzata del gestionale richiede un abbonamento attivo. I tuoi preventivi locali e i backup restano sempre accessibili in sola lettura.
+              </p>
+            </div>
+            <div className="w-full flex flex-col gap-2.5 pt-1">
+              <button
+                type="button"
+                onClick={openPaywall}
+                className="w-full min-h-[48px] rounded-xl bg-secondary-container hover:opacity-95 text-on-secondary font-label-md text-label-md font-bold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <span className="material-symbols-outlined text-lg" aria-hidden="true">
+                  workspace_premium
+                </span>
+                <span>Attiva Abbonamento</span>
+              </button>
+              <Link
+                to="/"
+                className="w-full min-h-[44px] rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface font-label-md text-label-md font-semibold flex items-center justify-center"
+              >
+                Torna ai Preventivi (sola lettura)
+              </Link>
+              <button
+                type="button"
+                onClick={() => exportLocalBackupJson()}
+                className="w-full min-h-[42px] rounded-xl bg-surface-container-low hover:bg-surface-container border border-border-slate text-on-surface-variant font-label-sm text-label-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Download className="w-4 h-4 text-secondary-container" aria-hidden="true" />
+                <span>Scarica Backup (.json)</span>
+              </button>
+            </div>
+          </section>
+        ) : (
+          children
+        )}
       </main>
 
       {/* Barra inferiore fissa mantenuta su smartphone / tablet (< 1024px) */}

@@ -13,6 +13,7 @@ export type GestionaleResource =
   | "interventi"
   | "impostazioni_utente"
   | "device_trials"
+  | "profile"
   | "profili";
 
 export type LocalVatOptionId = "22" | "10" | "4" | "forfettario_0" | "reverse_0";

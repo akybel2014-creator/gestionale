@@ -106,22 +106,19 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
           : accessCached.accessState === "needs_registration" ||
               accessCached.accessState === "needs_subscription"
             ? "expired"
-            : user?.subscription_status || azienda?.subscription_status;
+            : "trial";
 
       const evaluated = await checkOrRegisterDeviceTrial({
         created_at: user?.created_at || azienda?.created_at,
+        trial_ends_at: accessCached.expiresAt,
         subscription_status: mappedStatus,
+        source: accessCached.source === "neon" ? "neon" : "local_fallback",
       });
       setTrial(evaluated);
     } finally {
       setTrialLoading(false);
     }
-  }, [
-    user?.created_at,
-    user?.subscription_status,
-    azienda?.created_at,
-    azienda?.subscription_status,
-  ]);
+  }, [user?.created_at, azienda?.created_at]);
 
   // Azione esplicita su richiesta utente per verificare lo stato su Neon (/api/gestionale)
   const refreshTrialStatus = useCallback(async () => {
@@ -231,9 +228,7 @@ export function TrialProvider({ children }: { children: React.ReactNode }) {
     }
   }, [selectedPlan, user?.email]);
 
-  const isSubscribed =
-    user?.subscription_status === "active" ||
-    azienda?.subscription_status === "active";
+  const isSubscribed = trial.isActive;
 
   const value = useMemo<TrialContextValue>(
     () => ({

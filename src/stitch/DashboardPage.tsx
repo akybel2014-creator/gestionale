@@ -68,7 +68,7 @@ export default function DashboardPage() {
       : "whitespace-nowrap px-4 py-2 rounded-full bg-surface-card text-on-surface font-label-md text-label-md shadow-sm active:scale-95 transition-transform flex items-center gap-1.5";
 
   return (
-    <StitchShell title="Dashboard" activeTab="dashboard">
+    <StitchShell title="Dashboard" activeTab="dashboard" allowReadOnlyMode>
       <div className="flex flex-col w-full pb-8">
         {/* Riepilogo rapido */}
         <div className="w-full bg-surface-container-low rounded-2xl p-space-md shadow-sm mb-space-md">

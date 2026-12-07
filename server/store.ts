@@ -4,7 +4,7 @@ import jwt from "jsonwebtoken";
 import type { Request, Response, NextFunction } from "express";
 
 export const JWT_SECRET = process.env.JWT_SECRET || crypto.randomBytes(32).toString("hex");
-export const FOUNDER_LIMIT = 50;
+export const FOUNDER_LIMIT = 0;
 export const PRO_UPSELL =
   "Funzione riservata al piano PRO. Attiva CasaLavoroPRO con 14 giorni di prova gratuita per sbloccare cantieri, annunci e offerte di lavoro.";
 export const PRO_ACTIVE_STATES = ["active", "trialing", "active_trial"] as const;

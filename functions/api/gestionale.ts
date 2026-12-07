@@ -24,6 +24,7 @@ type GestionaleResource =
   | "interventi"
   | "impostazioni_utente"
   | "device_trials"
+  | "profile"
   | "profili";
 
 type AccessState =
@@ -39,6 +40,7 @@ const ALLOWED_RESOURCES = new Set<GestionaleResource>([
   "interventi",
   "impostazioni_utente",
   "device_trials",
+  "profile",
   "profili",
 ]);
 
@@ -592,7 +594,7 @@ async function ensureGestionaleSchema(
   const initPromise = (async () => {
     const regRows = await sql`
       SELECT
-        to_regclass('profili') AS profili,
+        to_regclass('profile') AS profile,
         to_regclass('device_trials') AS device_trials,
         to_regclass('gestionale_credentials') AS gestionale_credentials,
         to_regclass('preventivi') AS preventivi,
@@ -602,10 +604,10 @@ async function ensureGestionaleSchema(
     const reg = (regRows[0] ?? {}) as Record<string, unknown>;
     const ddlStatements = [];
 
-    if (!reg.profili) {
+    if (!reg.profile) {
       ddlStatements.push(
         sql`
-          CREATE TABLE IF NOT EXISTS profili (
+          CREATE TABLE IF NOT EXISTS profile (
             id UUID PRIMARY KEY,
             email TEXT NOT NULL,
             nome_completo TEXT,
@@ -621,8 +623,31 @@ async function ensureGestionaleSchema(
             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
           )
         `,
-        sql`CREATE INDEX IF NOT EXISTS idx_profili_lower_email ON profili (LOWER(email))`
+        sql`CREATE INDEX IF NOT EXISTS idx_profile_lower_email ON profile (LOWER(email))`
       );
+    } else {
+      const colRows = await sql`
+        SELECT column_name
+        FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'profile'
+      `;
+      const existingCols = new Set(
+        colRows.map((row) => String((row as { column_name?: unknown }).column_name || "").toLowerCase())
+      );
+      if (!existingCols.has("email")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS email TEXT`);
+      if (!existingCols.has("nome_completo")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS nome_completo TEXT`);
+      if (!existingCols.has("ragione_sociale")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS ragione_sociale TEXT`);
+      if (!existingCols.has("partita_iva")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS partita_iva TEXT`);
+      if (!existingCols.has("telefono")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS telefono TEXT`);
+      if (!existingCols.has("comune")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS comune TEXT`);
+      if (!existingCols.has("provincia")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS provincia TEXT`);
+      if (!existingCols.has("ruolo")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS ruolo TEXT NOT NULL DEFAULT 'azienda'`);
+      if (!existingCols.has("piano_stato")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS piano_stato TEXT NOT NULL DEFAULT 'trial'`);
+      if (!existingCols.has("piano_scadenza")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS piano_scadenza TIMESTAMPTZ`);
+      if (!existingCols.has("created_at")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+      if (!existingCols.has("updated_at")) ddlStatements.push(sql`ALTER TABLE profile ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()`);
+      ddlStatements.push(sql`CREATE INDEX IF NOT EXISTS idx_profile_lower_email ON profile (LOWER(email))`);
     }
 
     if (!reg.device_trials) {
@@ -731,7 +756,7 @@ async function ensureGestionaleSchema(
         if (pgCode === "23505") {
           const retryReg = await sql`
             SELECT
-              to_regclass('profili') AS profili,
+              to_regclass('profile') AS profile,
               to_regclass('device_trials') AS device_trials,
               to_regclass('gestionale_credentials') AS gestionale_credentials,
               to_regclass('preventivi') AS preventivi,
@@ -740,7 +765,7 @@ async function ensureGestionaleSchema(
           `;
           const r = (retryReg[0] ?? {}) as Record<string, unknown>;
           if (
-            r.profili &&
+            r.profile &&
             r.device_trials &&
             r.gestionale_credentials &&
             r.preventivi &&
@@ -958,7 +983,7 @@ async function evaluateAccessAndPlan(
     trialRow = rows[0] ?? null;
   }
 
-  // 2. Lookup profilo su Neon (per profiloId / userId UUID / profilo_id collegato al trial)
+  // 2. Lookup profilo gestionale su Neon (tabella `profile`, separata da `profili` del portale)
   const targetProfiloUuid = isUuid(params.profiloId)
     ? params.profiloId
     : isUuid(params.userId)
@@ -973,7 +998,7 @@ async function evaluateAccessAndPlan(
         id, email, nome_completo, ragione_sociale, partita_iva,
         telefono, comune, provincia, ruolo, piano_stato,
         piano_scadenza, created_at, updated_at
-      FROM profili
+      FROM profile
       WHERE id = ${targetProfiloUuid}::uuid
       LIMIT 1
     `;
@@ -1069,7 +1094,7 @@ async function handleGet(
       ok: false,
       code: "INVALID_RESOURCE",
       error:
-        "Parametro 'resource' mancante o non valido. Valori ammessi: access_status, preventivi, interventi, impostazioni_utente, device_trials, profili.",
+        "Parametro 'resource' mancante o non valido. Valori ammessi: access_status, preventivi, interventi, impostazioni_utente, device_trials, profile.",
     });
   }
 
@@ -1263,12 +1288,13 @@ async function handleGet(
       });
     }
 
+    case "profile":
     case "profili": {
       if (!userId || !isUuid(userId)) {
         return jsonResponse(request, 400, {
           ok: false,
           code: "INVALID_USER_ID",
-          error: "Parametro obbligatorio 'userId' mancante o non in formato UUID valido per profili.",
+          error: "Parametro obbligatorio 'userId' mancante o non in formato UUID valido per profile.",
         });
       }
       const authErr = await authorizeUserSession(request, authSecret, userId);
@@ -1288,7 +1314,7 @@ async function handleGet(
           piano_scadenza,
           created_at,
           updated_at
-        FROM profili
+        FROM profile
         WHERE id = ${userId}::uuid
         LIMIT 1
       `;
@@ -1368,7 +1394,7 @@ async function handlePost(
       ok: false,
       code: "INVALID_RESOURCE",
       error:
-        "Campo 'resource' mancante o non valido. Valori ammessi: access_status, preventivi, interventi, impostazioni_utente, device_trials, profili.",
+        "Campo 'resource' mancante o non valido. Valori ammessi: access_status, preventivi, interventi, impostazioni_utente, device_trials, profile.",
     });
   }
 
@@ -1405,7 +1431,7 @@ async function handlePost(
         }
 
         const existingProfiloRows = await sql`
-          SELECT id FROM profili WHERE LOWER(email) = ${claims.email} LIMIT 1
+          SELECT id FROM profile WHERE LOWER(email) = ${claims.email} LIMIT 1
         `;
         const targetUserId = isUuid(existingProfiloRows[0]?.id)
           ? String(existingProfiloRows[0].id)
@@ -1413,8 +1439,10 @@ async function handlePost(
             ? claims.sub
             : crypto.randomUUID();
 
+        // L'accesso SSO dal portale crea/aggiorna il record in `profile` sempre in stato `trial`
+        // (mai `active`/`pro`), così l'iscrizione sul portale non sblocca gratuitamente il gestionale.
         const profiloRows = await sql`
-          INSERT INTO profili (
+          INSERT INTO profile (
             id, email, nome_completo, ragione_sociale, partita_iva, telefono, ruolo, piano_stato, created_at, updated_at
           )
           VALUES (
@@ -1431,10 +1459,10 @@ async function handlePost(
           )
           ON CONFLICT (id) DO UPDATE SET
             email = EXCLUDED.email,
-            nome_completo = COALESCE(EXCLUDED.nome_completo, profili.nome_completo),
-            ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profili.ragione_sociale),
-            partita_iva = COALESCE(EXCLUDED.partita_iva, profili.partita_iva),
-            telefono = COALESCE(EXCLUDED.telefono, profili.telefono),
+            nome_completo = COALESCE(EXCLUDED.nome_completo, profile.nome_completo),
+            ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profile.ragione_sociale),
+            partita_iva = COALESCE(EXCLUDED.partita_iva, profile.partita_iva),
+            telefono = COALESCE(EXCLUDED.telefono, profile.telefono),
             updated_at = NOW()
           RETURNING
             id, email, nome_completo, ragione_sociale, partita_iva,
@@ -1449,6 +1477,7 @@ async function handlePost(
             ON CONFLICT (device_id) DO UPDATE SET
               user_id = COALESCE(device_trials.user_id, EXCLUDED.user_id),
               profilo_id = COALESCE(device_trials.profilo_id, EXCLUDED.profilo_id),
+              is_active = (device_trials.is_active AND device_trials.expires_at > NOW()),
               updated_at = NOW()
           `;
         }
@@ -1510,7 +1539,7 @@ async function handlePost(
         }
 
         const existingProfiloRows = await sql`
-          SELECT id FROM profili WHERE LOWER(email) = ${rawEmail} LIMIT 1
+          SELECT id FROM profile WHERE LOWER(email) = ${rawEmail} LIMIT 1
         `;
         const targetUserId =
           isUuid(existingProfiloRows[0]?.id)
@@ -1525,7 +1554,7 @@ async function handlePost(
         const ruolo = data?.ruolo === "privato" ? "privato" : "azienda";
 
         const profiloRows = await sql`
-          INSERT INTO profili (
+          INSERT INTO profile (
             id, email, nome_completo, ragione_sociale, telefono, ruolo, piano_stato, created_at, updated_at
           )
           VALUES (
@@ -1541,9 +1570,9 @@ async function handlePost(
           )
           ON CONFLICT (id) DO UPDATE SET
             email = EXCLUDED.email,
-            nome_completo = COALESCE(EXCLUDED.nome_completo, profili.nome_completo),
-            ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profili.ragione_sociale),
-            telefono = COALESCE(EXCLUDED.telefono, profili.telefono),
+            nome_completo = COALESCE(EXCLUDED.nome_completo, profile.nome_completo),
+            ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profile.ragione_sociale),
+            telefono = COALESCE(EXCLUDED.telefono, profile.telefono),
             updated_at = NOW()
           RETURNING
             id, email, nome_completo, ragione_sociale, partita_iva,
@@ -1568,6 +1597,7 @@ async function handlePost(
             ON CONFLICT (device_id) DO UPDATE SET
               user_id = COALESCE(device_trials.user_id, EXCLUDED.user_id),
               profilo_id = COALESCE(device_trials.profilo_id, EXCLUDED.profilo_id),
+              is_active = (device_trials.is_active AND device_trials.expires_at > NOW()),
               updated_at = NOW()
           `;
         }
@@ -1636,7 +1666,7 @@ async function handlePost(
             id, email, nome_completo, ragione_sociale, partita_iva,
             telefono, comune, provincia, ruolo, piano_stato,
             piano_scadenza, created_at, updated_at
-          FROM profili
+          FROM profile
           WHERE id = ${targetUserId}::uuid
           LIMIT 1
         `;
@@ -1647,6 +1677,7 @@ async function handlePost(
             SET
               user_id = COALESCE(user_id, ${targetUserId}),
               profilo_id = COALESCE(profilo_id, ${targetUserId}::uuid),
+              is_active = (is_active AND expires_at > NOW()),
               updated_at = NOW()
             WHERE device_id = ${deviceId}
           `;
@@ -2184,12 +2215,13 @@ async function handlePost(
       });
     }
 
+    case "profile":
     case "profili": {
       if (!userId || !isUuid(userId)) {
         return jsonResponse(request, 400, {
           ok: false,
           code: "INVALID_USER_ID",
-          error: "Campo obbligatorio 'userId' (UUID valido) mancante per profili.",
+          error: "Campo obbligatorio 'userId' (UUID valido) mancante per profile.",
         });
       }
       const authErr = await authorizeUserSession(request, authSecret, userId);
@@ -2229,7 +2261,7 @@ async function handlePost(
 
       // Nota sicurezza: piano_stato, piano_scadenza e campi Stripe non sono modificabili dal client.
       const rows = await sql`
-        INSERT INTO profili (
+        INSERT INTO profile (
           id,
           email,
           nome_completo,
@@ -2259,12 +2291,12 @@ async function handlePost(
         )
         ON CONFLICT (id) DO UPDATE SET
           email = EXCLUDED.email,
-          nome_completo = COALESCE(EXCLUDED.nome_completo, profili.nome_completo),
-          ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profili.ragione_sociale),
-          partita_iva = COALESCE(EXCLUDED.partita_iva, profili.partita_iva),
-          telefono = COALESCE(EXCLUDED.telefono, profili.telefono),
-          comune = COALESCE(EXCLUDED.comune, profili.comune),
-          provincia = COALESCE(EXCLUDED.provincia, profili.provincia),
+          nome_completo = COALESCE(EXCLUDED.nome_completo, profile.nome_completo),
+          ragione_sociale = COALESCE(EXCLUDED.ragione_sociale, profile.ragione_sociale),
+          partita_iva = COALESCE(EXCLUDED.partita_iva, profile.partita_iva),
+          telefono = COALESCE(EXCLUDED.telefono, profile.telefono),
+          comune = COALESCE(EXCLUDED.comune, profile.comune),
+          provincia = COALESCE(EXCLUDED.provincia, profile.provincia),
           updated_at = NOW()
         RETURNING
           id, email, nome_completo, ragione_sociale, partita_iva,
@@ -2279,6 +2311,7 @@ async function handlePost(
           SET
             user_id = COALESCE(user_id, ${userId}),
             profilo_id = COALESCE(profilo_id, ${userId}::uuid),
+            is_active = (is_active AND expires_at > NOW()),
             updated_at = NOW()
           WHERE device_id = ${deviceId}
         `;

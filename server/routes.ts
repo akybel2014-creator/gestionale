@@ -127,7 +127,7 @@ apiRouter.post("/auth/register", (req, res) => {
 
   let aziendaOut = null;
   if (ruolo === "azienda") {
-    const founder = db.aziende.filter((a) => a.founder50).length < FOUNDER_LIMIT;
+    const founder = false;
     const createdIso = nowIso();
     const trialEndsIso = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000).toISOString();
     const azDoc = {
@@ -144,11 +144,11 @@ apiRouter.post("/auth/register", (req, res) => {
       docs: [],
       verified: true,
       verification_status: "verificata" as const,
-      plan: founder ? ("pro" as const) : ("free" as const),
-      subscription_status: founder ? "active" : "trial",
+      plan: "free" as const,
+      subscription_status: "trial",
       founder50: founder,
-      trial_used: founder,
-      trial_ends_at: founder ? null : trialEndsIso,
+      trial_used: false,
+      trial_ends_at: trialEndsIso,
       emergenze: false,
       emergenze_weekend: false,
       emergenze_notturno: false,
@@ -286,7 +286,7 @@ apiRouter.post("/auth/sso-token", requireAuth, (req: AuthedRequest, res) => {
       ragione_sociale: az?.nome || u.name,
       partita_iva: az?.piva || null,
       telefono: az?.telefono || u.telefono || null,
-      piano_stato: az?.plan === "pro" ? "active" : "trial",
+      piano_stato: "trial",
       exp: Date.now() + 120 * 1000,
     },
     ssoSecret

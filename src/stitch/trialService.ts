@@ -253,11 +253,14 @@ export function subscribeTrialUpdates(cb: () => void): () => void {
 
 export async function checkOrRegisterDeviceTrial(fallbackUser?: {
   created_at?: string | null;
+  trial_ends_at?: string | null;
   subscription_status?: string | null;
+  source?: "neon" | "local_fallback";
 } | null): Promise<TrialEvaluation> {
   const visitorId = await getDeviceFingerprint();
   const localRecord = getOrInitLocalTrialRecord(visitorId);
   const effectiveCreatedAt = fallbackUser?.created_at || localRecord.created_at;
+  const effectiveTrialEndsAt = fallbackUser?.trial_ends_at || localRecord.trial_ends_at;
   const effectiveStatus =
     fallbackUser?.subscription_status === "active"
       ? "active"
@@ -269,9 +272,9 @@ export async function checkOrRegisterDeviceTrial(fallbackUser?: {
   return evaluateTrialState({
     device_id: visitorId,
     created_at: effectiveCreatedAt,
-    trial_ends_at: localRecord.trial_ends_at,
+    trial_ends_at: effectiveTrialEndsAt,
     subscription_status: effectiveStatus,
-    source: "local_fallback",
+    source: fallbackUser?.source || "local_fallback",
   });
 }
 
